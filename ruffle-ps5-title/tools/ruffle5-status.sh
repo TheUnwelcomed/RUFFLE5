@@ -8,7 +8,14 @@
 # is running and the sources are newer than the log, the log is the previous build's: this says
 # so, with the command that starts the new one.
 # 1.000.028: says so when more than one build runs at once, with the commands that stop them.
+# 1.000.041: what it prints says ~ for the home folder (its output gets pasted on, and a home
+# folder's path holds the account's name): it runs itself once more and goes over the lines.
 # SPDX-License-Identifier: GPL-3.0-or-later
+if [[ -z "${R5_STATUS_RAW:-}" ]]; then
+    T='~'
+    R5_STATUS_RAW=1 bash "$0" "$@" 2>&1 | while IFS= read -r line || [[ -n "$line" ]]; do printf '%s\n' "${line//"$HOME"/$T}"; done
+    exit 0
+fi
 LOG="$HOME/ruffle5-build.log"
 TITLE="${1:-$HOME/ruffle-ps5/ruffle-ps5-title}"
 version() { sed -n 's/^pub const APP_VERSION: &str = "\(.*\)";/\1/p' "$TITLE/src/lib.rs" 2>/dev/null; }
@@ -45,7 +52,7 @@ if [[ -z "$running" ]]; then
         echo "      start it:  \"$TITLE/build-title.sh\" --ruffle --bg"
     elif grep -q '^==> done' "$LOG"; then
         echo
-        echo "built: ${built:-$src} — copy build/app/PPSA99620/eboot.bin and sce_sys/ to the console"
+        echo "built: ${built:-$src} — copy build/app/PPSA99620/eboot.bin, sce_sys/ and web/ to the console"
     elif grep -q '^error' "$LOG"; then
         echo
         echo "the build stopped with an error (above); send me ~/ruffle5-build.log"

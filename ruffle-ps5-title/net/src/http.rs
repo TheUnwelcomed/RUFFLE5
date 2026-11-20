@@ -354,6 +354,12 @@ impl Client {
 /// Use the plain socket() path for every connection (std's was refused once).
 static PLAIN_SOCKETS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// 1.000.039: `connect_tcp` for the title itself (src/web.rs sends the web helper to the payload
+/// loader on 127.0.0.1 through it): the same socket the HTTPS client uses.
+pub fn tcp_connect(addr: &SocketAddr, timeout: Duration) -> io::Result<TcpStream> {
+    connect_tcp(addr, timeout)
+}
+
 /// A TCP connection within `timeout`. std's socket() asks for SOCK_CLOEXEC (and on FreeBSD sets
 /// SO_NOSIGPIPE); the console's kernel is FreeBSD 11 underneath, and should it refuse either, the
 /// socket is made without them instead (writes still pass MSG_NOSIGNAL: std's send does).

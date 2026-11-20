@@ -1,4 +1,4 @@
-//! PS5_RUFFLE_MENU_V5 — the screen the title opens on: pick a game, set its controls, change
+//! PS5_RUFFLE_MENU_V6 — the screen the title opens on: pick a game, set its controls, change
 //! settings, look at badges; find more online.
 //!
 //! The layout follows ProsperoStore's home screen (darkxex/BlackBearReloaded, GPL-3.0-or-later:
@@ -27,6 +27,11 @@
 //! Archive and Flash Museum; a fetched game lands in the games folder in a folder of its own, whose
 //! online.txt names the movie to play and the title to show. A rescan reuses the GPU pictures of
 //! the games before it (each rescan used to add a new set).
+//!
+//! V6 (1.000.039): web games (src/web.rs) — a `<name>.url` file with a web address, in the games
+//! folder or in a folder of its own (with a cover.png), is listed as a game of its own kind and
+//! has a category, Web. Playing one hands the console to the web engine (BrowserPS5 RN); the menu
+//! only lists it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::badges::{self, Badges, Live, BADGES};
@@ -110,11 +115,13 @@ pub enum Kind {
     Flash,
     /// A Director movie: DirPlayer (src/shockwave.rs).
     Shockwave,
+    /// 1.000.039: a link to a web game (src/web.rs): the web engine, a title of its own.
+    Web,
 }
 
 /// 1.000.033: what the shelves show, R2 changing it (Games, Favorites and Recent alike; for the
-/// session, All at each start). Each game is in one of the four after All: an animation in
-/// Animations, the others by what plays them.
+/// session, All at each start). Each game is in one of those after All: an animation in
+/// Animations, the others by what plays them (1.000.039: Web, for links to web games).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Category {
     All,
@@ -123,12 +130,14 @@ pub enum Category {
     Shockwave,
     /// Director games with one (src/dir3d.rs).
     Shockwave3d,
+    /// 1.000.039: links to web games (src/web.rs).
+    Web,
     /// Movies known to be animations (`Game::animation`), Flash or Shockwave.
     Animations,
 }
 
 impl Category {
-    pub const ALL: [Category; 5] = [Category::All, Category::Flash, Category::Shockwave, Category::Shockwave3d, Category::Animations];
+    pub const ALL: [Category; 6] = [Category::All, Category::Flash, Category::Shockwave, Category::Shockwave3d, Category::Web, Category::Animations];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -136,6 +145,7 @@ impl Category {
             Category::Flash => "Flash",
             Category::Shockwave => "Shockwave",
             Category::Shockwave3d => "Shockwave 3D",
+            Category::Web => "Web",
             Category::Animations => "Animations",
         }
     }
@@ -146,6 +156,7 @@ impl Category {
             Category::Flash => g.kind == Kind::Flash && !g.animation,
             Category::Shockwave => g.kind == Kind::Shockwave && !g.three_d && !g.animation,
             Category::Shockwave3d => g.kind == Kind::Shockwave && g.three_d && !g.animation,
+            Category::Web => g.kind == Kind::Web && !g.animation,
             Category::Animations => g.animation,
         }
     }
@@ -395,6 +406,11 @@ impl Menu {
                     let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(&n);
                     let thumb = [format!("{dir}/{stem}.png"), format!("{dir}/{stem}.PNG")].into_iter().find(|p| std::path::Path::new(p).is_file());
                     games.push(Self::director_game(paths, &full, stem, &full, None, thumb));
+                } else if crate::web::is_link(&n) && std::path::Path::new(&full).is_file() {
+                    // 1.000.039: a web game, a file with its address (src/web.rs)
+                    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(&n);
+                    let thumb = [format!("{dir}/{stem}.png"), format!("{dir}/{stem}.PNG")].into_iter().find(|p| std::path::Path::new(p).is_file());
+                    games.push(Self::web_game(&full, &n, None, thumb, &mut self.report));
                 } else if !animations && n.eq_ignore_ascii_case("animations") && std::path::Path::new(&full).is_dir() {
                     dirs.push_back((full.clone(), true));
                 } else if !n.starts_with('.') && std::path::Path::new(&full).is_dir() {
@@ -420,7 +436,7 @@ impl Menu {
                         let files = Self::list(&full);
                         let shown: Vec<&str> = files.iter().take(8).map(|f| f.as_str()).collect();
                         self.report.push(format!(
-                            "menu: {dir}/{n}/ not listed: no .swf and no Director movie (.dcr/.dir/.dxr) in it; {} entries: {}{}",
+                            "menu: {dir}/{n}/ not listed: no .swf, no Director movie (.dcr/.dir/.dxr) and no web link (.url) in it; {} entries: {}{}",
                             files.len(),
                             shown.join(", "),
                             if files.len() > shown.len() { ", ..." } else { "" }
@@ -454,12 +470,13 @@ impl Menu {
         }
         games.sort_by_key(|g| g.name.to_lowercase());
         self.report.push(format!(
-            "menu: {} game(s) in {} and USB drives: {} Flash, {} Shockwave, {three_d} of them Shockwave 3D; {} animation(s)",
+            "menu: {} game(s) in {} and USB drives: {} Flash, {} Shockwave, {three_d} of them Shockwave 3D; {} animation(s); {} web link(s)",
             games.len(),
             paths.games,
             games.iter().filter(|g| g.kind == Kind::Flash).count(),
             games.iter().filter(|g| g.kind == Kind::Shockwave).count(),
-            games.iter().filter(|g| g.animation).count()
+            games.iter().filter(|g| g.animation).count(),
+            games.iter().filter(|g| g.kind == Kind::Web).count()
         ));
         self.lifts = vec![Smooth::default(); games.len()];
         self.spare_images.extend(self.games.iter().filter_map(|g| g.thumb));
@@ -586,7 +603,54 @@ impl Menu {
             games.push(Self::game(paths, &format!("{full}/{swf}"), swf, Some(name), thumb, report));
             return true;
         }
+        // 1.000.039: a web game in a folder of its own (its link, and a cover.png)
+        if let Some(link) = files.iter().find(|f| crate::web::is_link(f)) {
+            let stem = link.rsplit_once('.').map(|(s, _)| s).unwrap_or(link);
+            let thumb = [format!("{full}/{stem}.png"), format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
+            games.push(Self::web_game(&format!("{full}/{link}"), link, Some(name), thumb, report));
+            return true;
+        }
         false
+    }
+
+    /// 1.000.039: a web game, the link file at `path` (src/web.rs): named by its `title` line, else
+    /// after its folder or the file. Its site is shown where a Director game shows its version.
+    fn web_game(path: &str, file: &str, folder: Option<&str>, thumb: Option<String>, report: &mut Vec<String>) -> Game {
+        let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file).to_string();
+        let (title, site) = match crate::web::read_link(path) {
+            Ok(link) => (link.title.clone(), crate::web::host_of(&link.url)),
+            Err(e) => {
+                report.push(format!("menu: {e} (listed; it will say so when played)"));
+                (None, None)
+            }
+        };
+        let name = title.unwrap_or_else(|| pretty_name(folder.unwrap_or(&stem)));
+        let key = format!("web-{}", paths::game_key(folder.unwrap_or(&stem)));
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let own_picture = thumb.is_some();
+        let thumb_png = thumb.and_then(|p| std::fs::read(&p).ok());
+        let accent = Color::hue(hash(&stem) as f32 / u32::MAX as f32, 0.55, 0.78);
+        Game {
+            kind: Kind::Web,
+            path: path.to_string(),
+            controls_path: path.to_string(),
+            director: site,
+            file: file.to_string(),
+            name,
+            stem,
+            key,
+            size,
+            info: None,
+            own_picture,
+            mapping: false,
+            folder: None,
+            online: false,
+            three_d: false,
+            animation: false,
+            thumb_png,
+            thumb: None,
+            accent,
+        }
     }
 
     fn game(paths: &Paths, path: &str, file: &str, folder: Option<&str>, thumb: Option<String>, report: &mut Vec<String>) -> Game {
@@ -1454,6 +1518,8 @@ impl Menu {
             (Kind::Shockwave, false, false, true) => "FAVORITE SHOCKWAVE GAME",
             (Kind::Shockwave, true, false, false) => "SHOCKWAVE 3D GAME",
             (Kind::Shockwave, true, false, true) => "FAVORITE SHOCKWAVE 3D GAME",
+            (Kind::Web, _, _, false) => "WEB GAME",
+            (Kind::Web, _, _, true) => "FAVORITE WEB GAME",
         };
         scene.text(ui, Face::SemiBold, 18.0, kicker, mx + 40.0, STAGE_KICKER_Y, ORANGE, Align::Left, 4.0);
         let headline = ui.fit(Face::Display, 88.0, &name, 1080.0);
@@ -1479,7 +1545,9 @@ impl Menu {
             format!("Played {} \u{b7} last {}", duration_text(rec.play_secs), ago_text(rec.last_played, now_secs()))
         };
         scene.text(ui, Face::Regular, 25.0, &played, mx, STAGE_TEXT_Y, INK.with_alpha(0.86), Align::Left, 0.0);
-        let mapping_note = if mapping {
+        let mapping_note = if kind == Kind::Web {
+            "Plays in the web engine (BrowserPS5 RN). There: touch pad click gives the controller to the game.".to_string()
+        } else if mapping {
             format!("Controls: its own, Custom Mappings/{stem}.controls.txt")
         } else {
             "Controls: the ones for all games (Triangle to give it its own).".to_string()
@@ -1577,6 +1645,12 @@ impl Menu {
             if game.kind == Kind::Shockwave {
                 sub = format!("{sub}  \u{b7}  Shockwave");
             }
+            if game.kind == Kind::Web {
+                sub = match &game.director {
+                    Some(site) => format!("Web  \u{b7}  {site}"),
+                    None => "Web".to_string(),
+                };
+            }
             if rec.play_secs > 0 {
                 sub = format!("{sub}  \u{b7}  {}", duration_text(rec.play_secs));
             }
@@ -1630,6 +1704,7 @@ impl Menu {
                     vec![
                         format!("Put .swf, .dcr or game folders in {} (FTP) and open Ruffle5 again,", self.games_dir),
                         "or in a ruffle5 folder on a USB drive. A game can sit in its own folder, with a cover.png.".to_string(),
+                        "A web game is a .url file with its address (it plays in the web engine, BrowserPS5 RN).".to_string(),
                     ],
                 ),
             }
@@ -1831,6 +1906,10 @@ mod tests {
         mk("animations/Toon Folder/toon.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
         mk("Old One/online.txt", b"site = flashpointarchive.org\nid = bbbb-2\ntitle = Old One\nmovie = old one.swf\nkind = Animation\n");
         mk("Old One/old one.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        // 1.000.039: web games: a link among the games, and one in a folder of its own, named by its title
+        mk("crayon arcade.url", b"https://app.usecrayon.ai\n");
+        mk("Goku/goku.url", b"url = https://app.usecrayon.ai/play/76dbd04f-0684-4486-8cc4-eae0585295e8\ntitle = Goku: Four-Star Road\n");
+        mk("Goku/cover.png", b"not a picture");
         let p = |s: &str| {
             let d = root.join(s);
             std::fs::create_dir_all(&d).unwrap();
@@ -1840,16 +1919,22 @@ mod tests {
         let menu = Menu::new(&paths);
         let library = Library::load(&root.join("data/library.txt").to_string_lossy(), &root.join("data/session.txt").to_string_lossy());
         let names = |c: Category| -> Vec<String> { menu.shelf_games(Tab::Games, &library, c).into_iter().map(|i| menu.games[i].name.clone()).collect() };
-        assert_eq!(names(Category::All).len(), 7, "{:?}", menu.report);
+        assert_eq!(names(Category::All).len(), 9, "{:?}", menu.report);
         assert_eq!(names(Category::Flash), ["Bounce"]);
         assert_eq!(names(Category::Shockwave), ["Trick"]);
         assert_eq!(names(Category::Shockwave3d), ["Paul Blart Mall Cop", "Race"]);
         assert_eq!(names(Category::Animations), ["Cartoon", "Old One", "Toon Folder"]);
-        assert!(menu.report.iter().any(|l| l.contains("4 Flash, 3 Shockwave, 2 of them Shockwave 3D; 3 animation(s)")), "{:?}", menu.report);
+        assert_eq!(names(Category::Web), ["Crayon Arcade", "Goku: Four-Star Road"]);
+        assert!(menu.report.iter().any(|l| l.contains("4 Flash, 3 Shockwave, 2 of them Shockwave 3D; 3 animation(s); 2 web link(s)")), "{:?}", menu.report);
+        let goku = menu.games.iter().find(|g| g.name == "Goku: Four-Star Road").unwrap();
+        assert_eq!((goku.kind, goku.key.as_str(), goku.director.as_deref(), goku.own_picture), (Kind::Web, "web-Goku", Some("app.usecrayon.ai"), true));
+        assert!(goku.folder.as_deref().is_some_and(|f| f.ends_with("/Goku")) && goku.path.ends_with("/Goku/goku.url"), "{:?} {}", goku.folder, goku.path);
+        let arcade = menu.games.iter().find(|g| g.name == "Crayon Arcade").unwrap();
+        assert_eq!((arcade.kind, arcade.key.as_str(), arcade.folder.as_deref()), (Kind::Web, "web-crayon_arcade", None));
         // R2 goes round them
         let mut c = Category::All;
-        let seen: Vec<&str> = (0..6).map(|_| { let n = c.name(); c = c.next(); n }).collect();
-        assert_eq!(seen, ["All", "Flash", "Shockwave", "Shockwave 3D", "Animations", "All"]);
+        let seen: Vec<&str> = (0..7).map(|_| { let n = c.name(); c = c.next(); n }).collect();
+        assert_eq!(seen, ["All", "Flash", "Shockwave", "Shockwave 3D", "Web", "Animations", "All"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

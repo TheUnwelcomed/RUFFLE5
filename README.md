@@ -23,6 +23,8 @@ The plan, the decisions and every measurement taken on the console are in
 | `ps5-rust-title/` | packages the same Rust code as a PPSA title for `/data/homebrew` (ShadowMount+): a C shell, the PIE→module converter and FSELF signer from Jelly5's toolkit (`native-app/`, GPL-3.0, BlackBearReloaded), the title-mode shim (no raw syscalls), and the checks that catch what a sandboxed title cannot do. `build-title.sh` does it all. |
 | `ps5-gl-probe/` | milestone 2, step 1: a C payload that drives SDL2 → EGL → zink → RADV on the console and logs every step (`/data/ruffle/gl-probe.log`). Needs pacbrew ≥ v0.41.1 and its Mesa shared objects on the console. |
 | `ruffle-ps5-title/` | milestone 3: the Ruffle title. `build-radv-server.sh` builds PS5_Vulkan's RADV archive on a shared Ubuntu 22.04 host with no root (the host LLVM 18 from LLVM's own packages, every build job-capped); `build-title.sh` builds the title from the m1 target, ps5-rust-title's tail and PS5_Vulkan's `radv-link.sh`; `src/gpu.rs` brings wgpu up on the static RADV (`tools/wgpu-hal-ps5-surface.patch` lets wgpu 30 adopt the title's `VK_KHR_display` surface); `src/lib.rs` is phase 3a (clear the screen) and, behind `--ruffle`, 3b (play a SWF). |
+| `dcr-probe/` | plays a Director movie natively in DirPlayer on a PC or a server (no browser, no console) and keeps what it shows: a PNG of the stage every 2 s, the log, timed input. How the Shockwave work is checked before a build reaches the console. |
+| `crayon-probe/` | the same for a web game: runs it in a headless Chrome on the server (no root) and brings back pictures, the page's console, its network requests and the browser features it used, set against what the PS5's web engine (BrowserPS5 RN) documents. |
 | `docs/` | the plan and the findings, section by section, as they were made. |
 
 ## Building
@@ -33,6 +35,29 @@ The plan, the decisions and every measurement taken on the console are in
 - The title needs, in addition, a C++20 compiler for the converter (built on first use).
 - The GL probe needs the [pacbrew](https://github.com/ps5-payload-dev/pacbrew-repo) SDK tarball
   (v0.41.1 or later), which carries Mesa 26.2 for the PS5 and the SDL2 that loads it.
+
+### What the build fetches from elsewhere
+
+None of this is in the repository; the scripts fetch it, at these versions.
+
+| what | from | pinned by |
+|---|---|---|
+| Rust nightly with `rust-src` | rustup | not pinned: the nightly the server has (1.000.038 was built with cargo 1.101.0-nightly, 3960fa69b 2026-10-12). `ruffle-ps5-title/tools/repo-audit.sh` writes down the exact one |
+| LLVM 18.1.8 | llvm-project's release tarball; apt.llvm.org's jammy packages for the host tools | the addresses in `ruffle-ps5-m1/build.sh` and `ruffle-ps5-title/build-radv-server.sh` |
+| PS5_Vulkan, PS5_Mesa, PS5_PayloadSDK | github.com/mihawk-99 | Mesa by commit (`MESA_REV` in `build-radv-server.sh`); the other two at the commit that was cloned, which the audit writes down |
+| the ps5-payload-dev SDK | its releases: v0.42 under PS5_Vulkan's platform layer, v0.43 for milestone 1 | PS5_Vulkan's setup script; `ruffle-ps5-m1/build.sh --get-sdk` |
+| wgpu v30.0.1, Ruffle be342ba, DirPlayer b9b9466 | their repositories | `build-title.sh`, `tools/fetch-ruffle.sh`, `tools/fetch-dirplayer.sh`; each one's patch is in `ruffle-ps5-title/tools/` |
+| 478 crates | crates.io | `ruffle-ps5-title/Cargo.lock` (in the repository from 1.000.041) |
+| BrowserPS5 RN, for web games (on the console, not at build time) | github.com/ramalhoboss/BrowserPS5 | installed separately |
+
+Two things take hours or a working network to get back and are worth a copy outside the build
+server: the static RADV archive (about 260 MB, built from the first three repositories) and the
+crates (`ruffle-ps5-title/tools/pack-crates.sh`). `ruffle-ps5-title/tools/repo-audit.sh` lists
+what else a server holds that this repository does not.
+
+`apply-update.sh` (beside this file) puts this tree's `ruffle-ps5-title/` into the folder a server
+already builds from: it saves what it replaces, leaves `build/`, `target/`, `vendor/` and
+`Cargo.lock` alone, and checks the result. The update zips are that script, the folder and a note.
 
 ## What a sandboxed PS5 title cannot do (and what this repository does instead)
 

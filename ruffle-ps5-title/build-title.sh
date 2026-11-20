@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PS5_RUFFLE_TITLE_BUILD_V10 — build the Ruffle PS5 title: a PPSA folder for /data/homebrew, a tile
+# PS5_RUFFLE_TITLE_BUILD_V12 — build the Ruffle PS5 title: a PPSA folder for /data/homebrew, a tile
 # under Games. Phase 3a by default (wgpu on the static RADV clears the display); 3b with --ruffle.
 # V8 (1.000.025): the first line of the log names the version and when the build started, so
 # tools/ruffle5-status.sh can tell a log of this build from the last one's.
@@ -12,6 +12,16 @@
 # EAI_FAIL ("Non-recoverable failure in name resolution": every Online source on the console,
 # 2026-10-25); those two bindings are taken out, so the kit's evo_dns.c (sceNetResolver*) answers,
 # and the link is checked for it. Its log lines go to ruffle.log (shell/main.c V7).
+# V11 (1.000.039): the web helper. web/r5web.c is built first (a payload of its own, not part of the
+# eboot: the SDK's ordinary payload link) and shipped as web/r5web.elf in the title's folder, where
+# src/web.rs finds it. R5WEB_SKIP=1 builds without it (web games then say the helper is missing).
+# V12 (1.000.041): nothing of the machine that builds in what is shipped. Compilers write each source
+# file's path into the program (Rust for the place a panic names, C for __FILE__), and on a build
+# server those paths start with the builder's home folder, which holds the account's name.
+# tools/scrub-paths.py overwrites them in the linked title and in the web helper with a neutral
+# text of the same length before they are converted and signed, and the converter's output is
+# looked at once more; the zip is written without the owner's ids (zip -X). R5_KEEP_PATHS=1 leaves
+# the paths in.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Three proven pieces, joined:
@@ -37,6 +47,8 @@
 #                                    (~/ruffle5-status.sh shows where it is)
 #   ./build-title.sh --clean      remove build/ and target/ first
 #   JOBS=n                        parallel compile jobs (default 4: the build box is shared)
+#   R5WEB_SKIP=1                  leave the web helper out (if web/r5web.c does not build with your SDK)
+#   R5_KEEP_PATHS=1               leave this machine's folder paths in the programs (V12 takes them out)
 #   PS5_RUST_KIT=<path>           ps5-rust-title (default ../ps5-rust-title)
 #   PS5_RUST_M1=<path>            ruffle-ps5-m1 (default ../ruffle-ps5-m1)
 set -euo pipefail
@@ -48,7 +60,7 @@ die() { echo "error: $*" >&2; exit 1; }
 need() { [[ -e "$1" ]] || die "$2"; }
 
 RUFFLE=0; CLEAN=0; BG=0; ARGS=()
-for a in "$@"; do case "$a" in --ruffle) RUFFLE=1; ARGS+=("$a") ;; --clean) CLEAN=1; ARGS+=("$a") ;; --bg) BG=1 ;; -h|--help) sed -n '2,36p' "$0"; exit 0 ;; *) die "unknown option $a" ;; esac; done
+for a in "$@"; do case "$a" in --ruffle) RUFFLE=1; ARGS+=("$a") ;; --clean) CLEAN=1; ARGS+=("$a") ;; --bg) BG=1 ;; -h|--help) sed -n '2,53p' "$0"; exit 0 ;; *) die "unknown option $a" ;; esac; done
 JOBS="${JOBS:-4}"
 
 # One build of this folder at a time: a second one is refused before it changes anything.
@@ -127,6 +139,66 @@ TITLE_ID="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["tit
 BUILD="$HERE/build"; APPDIR="$BUILD/app/$TITLE_ID"
 [[ $CLEAN == 1 ]] && rm -rf "$BUILD" "$HERE/target"
 rm -rf "$BUILD/obj" "$BUILD/stubs"; mkdir -p "$BUILD/obj" "$BUILD/stubs" "$BUILD/app"
+
+# --- 1a. this machine's folder paths out of what is shipped (V12) ------------------------------------
+# scrub_paths FILE...          overwrite them (tools/scrub-paths.py says how many places)
+# scrub_paths --check FILE...  only look
+# What is looked for: the home folder, as $HOME names it and as it resolves; and the folder this
+# project is in, when that is not under the home folder and has the account's name in it. The
+# account's and the host's names are counted afterwards (never printed). Never fatal: a title with
+# the paths in it works the same.
+scrub_paths() {
+    local mode=() args=() me host real proj
+    if [[ "${1:-}" == --check ]]; then mode=(--check); shift; fi
+    if [[ "${R5_KEEP_PATHS:-0}" == 1 ]]; then
+        [[ ${#mode[@]} == 0 ]] && echo "   ! R5_KEEP_PATHS=1: this machine's folder paths are left in ${*##*/}"
+        return 0
+    fi
+    if [[ ! -f "$HERE/tools/scrub-paths.py" ]]; then echo "   ! tools/scrub-paths.py is missing: this machine's folder paths stay in ${*##*/}"; return 0; fi
+    me="$(id -un 2>/dev/null || true)"; host="$(hostname 2>/dev/null || true)"
+    real="$(cd "${HOME:-/}" 2>/dev/null && pwd -P || true)"
+    [[ -n "${HOME:-}" ]] && args+=(--prefix "$HOME")
+    [[ -n "$real" && "$real" != "${HOME:-}" ]] && args+=(--prefix "$real")
+    proj="$(cd "$HERE/.." && pwd -P)"
+    if [[ -n "$me" && "$proj/" == */"$me"/* && "$proj/" != "${HOME:-/-}"/* && "$proj/" != "${real:-/-}"/* ]]; then args+=(--prefix "$proj"); fi
+    [[ ${#args[@]} == 0 ]] && return 0
+    [[ -n "$me" ]] && args+=(--name "$me")
+    [[ -n "$host" ]] && args+=(--name "$host" --name "${host%%.*}")
+    python3 "$HERE/tools/scrub-paths.py" "${mode[@]}" "${args[@]}" "$@" \
+        || echo "   ! (above) this machine's folder paths may still be in ${*##*/}: the title works the same; say so with a build you post"
+    return 0
+}
+
+# --- 1b. the web helper (V11) --------------------------------------------------------------------------
+# web/r5web.c -> build/web/r5web.elf: the payload Ruffle5 sends to the console's payload loader when
+# a web game is chosen (src/web.rs). Built before the long part, so a problem with it shows in the
+# first seconds. It is linked as the SDK's samples are (prospero-clang; libSceSystemService and
+# libSceUserService for opening a title); if the SDK's headers lack the process list, once more
+# without it (-DR5WEB_NO_PS: only a list in its log is lost).
+WEBDIR="$BUILD/web"; WEB_ELF="$WEBDIR/r5web.elf"; WEB_LOG="$BUILD/r5web-build.log"
+rm -rf "$WEBDIR"; mkdir -p "$WEBDIR"; : > "$WEB_LOG"
+if [[ "${R5WEB_SKIP:-0}" == 1 ]]; then
+    echo "   ! R5WEB_SKIP=1: the web helper is not built; web games will say that it is missing"
+else
+    log "the web helper (web/r5web.c: the hand-off to the web engine and back)"
+    need "$HERE/web/r5web.c" "web/r5web.c is missing (the 1.000.039 update puts it there)"
+    web_cc() { "$TCC" -O1 -Wall "$@" -o "$WEB_ELF" "$HERE/web/r5web.c" -lSceSystemService -lSceUserService; }
+    if web_cc >> "$WEB_LOG" 2>&1; then
+        :
+    elif echo "--- again, without the process list (-DR5WEB_NO_PS) ---" >> "$WEB_LOG"; web_cc -DR5WEB_NO_PS >> "$WEB_LOG" 2>&1; then
+        echo "   ! the web helper built only without the process list (-DR5WEB_NO_PS): it works the same; send me build/r5web-build.log"
+    else
+        tail -40 "$WEB_LOG" | sed 's/^/     /'
+        die "the web helper did not build — send me the lines above (build/r5web-build.log). To build Ruffle5 without it meanwhile: R5WEB_SKIP=1 ./build-title.sh --ruffle --bg"
+    fi
+    [[ -s "$WEB_ELF" && "$(head -c 4 "$WEB_ELF" | od -An -c | tr -d ' \n')" == '177ELF' ]] || die "build/web/r5web.elf is not an ELF file"
+    { "$NM" -u "$WEB_ELF" 2>/dev/null; "$NM" -D -u "$WEB_ELF" 2>/dev/null; } | grep -oE '\bsce[A-Za-z0-9_]+' | sort -u | tr '\n' ' ' > "$BUILD/r5web-imports.txt" || true
+    for sym in sceSystemServiceLaunchApp sceSystemServiceGetAppIdOfRunningBigApp sceUserServiceGetForegroundUser sceKernelSendNotificationRequest; do
+        grep -qw "$sym" "$BUILD/r5web-imports.txt" || echo "   ! $sym is not among r5web.elf's imports as llvm-nm lists them (it linked, so this may only be how they are listed): send me this line"
+    done
+    scrub_paths "$WEB_ELF"
+    ok "$(stat -c %s "$WEB_ELF") bytes r5web.elf (imports: $(cat "$BUILD/r5web-imports.txt"))"
+fi
 
 # --- 2. the Rust library -----------------------------------------------------------------------------
 # 2a. the toolchain, as milestone 1's build.sh prepares it: nightly + rust-src, and std's one-cast
@@ -375,11 +447,14 @@ if [[ -x "$OBJDUMP" ]]; then
 fi
 
 # --- 7. convert, sign, assemble --------------------------------------------------------------------------
+log "this machine's folder paths out of the linked title (tools/scrub-paths.py; R5_KEEP_PATHS=1 leaves them)"
+scrub_paths "$BUILD/llvm-pie.elf"
 log "converting + signing"
 CONV_STUB_ARGS=(); for so in "${PRX_STUB_SOS[@]}"; do CONV_STUB_ARGS+=(--stub "$so"); done
 "$TOOL" link --in "$BUILD/llvm-pie.elf" --out "$BUILD/eboot.elf" \
     --stub-dir "$STUBDIR" "${CONV_STUB_ARGS[@]}" \
     --module-sdk "$MODULE_SDK" --companion-sdk "$COMPANION_SDK" --file-name eboot.elf
+scrub_paths --check "$BUILD/eboot.elf"     # what is signed next: looked at only, not changed
 rm -rf -- "$APPDIR"; mkdir -p "$APPDIR/sce_sys" "$APPDIR/sce_module"
 "$TOOL" self --sign --in "$BUILD/eboot.elf" --out "$APPDIR/eboot.bin" --magic "$FSELF_MAGIC"
 cp "$PARAM" "$APPDIR/sce_sys/param.json"
@@ -397,14 +472,20 @@ mkdir -p "$APPDIR/games"                          # where the menu looks (shell/
 cp "$HERE/games-README.txt" "$APPDIR/games/README.txt"
 grep -q "\"titleId\": \"$TITLE_ID\"" "$PARAM" || die "param.json titleId is not $TITLE_ID"
 grep -q "/data/homebrew/$TITLE_ID/games" "$HERE/shell/main.c" || die "shell/main.c GAMES_DIR is not /data/homebrew/$TITLE_ID/games"
+# V11: the web helper beside the eboot (src/web.rs reads /app0/web/r5web.elf, or the folder's full path)
+if [[ -s "$WEB_ELF" ]]; then
+    mkdir -p "$APPDIR/web"
+    cp "$WEB_ELF" "$APPDIR/web/r5web.elf"
+    grep -q "/data/homebrew/$TITLE_ID/web/r5web.elf" "$HERE/src/web.rs" || die "src/web.rs does not look for the helper in /data/homebrew/$TITLE_ID/web"
+fi
 "$TOOL" self --inspect --file "$APPDIR/eboot.bin" | grep -E "integrity|digest" | sed 's/^/   /' || true
 ZIP="$BUILD/app/Ruffle5-$TITLE_ID.zip"; rm -f "$ZIP"
-(cd "$BUILD/app" && zip -qr "$ZIP" "$TITLE_ID")
+(cd "$BUILD/app" && zip -qrX "$ZIP" "$TITLE_ID")    # -X: without the owner's ids
 log "done: $APPDIR"
 echo "   $(du -sh "$APPDIR/eboot.bin" | cut -f1) eboot.bin · zip: $ZIP"
 echo "   install: copy the $TITLE_ID folder to /data/homebrew/ on the console (FTP), so that"
 echo "   /data/homebrew/$TITLE_ID/eboot.bin exists; a 'Ruffle5' tile appears under Games."
-echo "   UPDATING: copy eboot.bin and sce_sys/ over the old ones -- do not delete the folder first:"
+echo "   UPDATING: copy eboot.bin, sce_sys/ and web/ over the old ones -- do not delete the folder first:"
 echo "   games/ holds your games and Custom Mappings/ your controls (copy a shipped preset again only"
 echo "   if you want it back as it ships: it replaces your edits to that game's mapping)."
 if [[ $RUFFLE == 1 ]]; then
@@ -416,6 +497,9 @@ if [[ $RUFFLE == 1 ]]; then
     echo "       Mappings: /data/homebrew/$TITLE_ID/Custom Mappings/ (presets shipped:"
     echo "       $(for f in "$HERE/Custom Mappings"/*.controls.txt; do b="${f##*/}"; printf '%s ' "${b%.controls.txt}"; done)). Log: /data/ruffle5/ruffle.log"
     echo "       (a [Game] ms per loop line every 5 s while a game plays)"
+    echo "       Web games (1.000.039): a .url file with a web address in games/ plays in the web engine,"
+    echo "       BrowserPS5 RN (PPSA97024, installed separately), through web/r5web.elf. Its log:"
+    echo "       /data/ruffle5/web/r5web.log"
 else
     echo "   3a: the screen should cycle through colours for 8 s, with toasts. Log: /data/ruffle5/ruffle.log"
 fi

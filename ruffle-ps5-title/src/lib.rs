@@ -182,7 +182,7 @@ use std::ffi::{c_char, c_int, CStr};
 use std::time::{Duration, Instant};
 
 /// The title's version, as Settings shows it.
-pub const APP_VERSION: &str = "1.000.038";
+pub const APP_VERSION: &str = "1.000.041";
 pub const APP_NAME: &str = "Ruffle5";
 pub const AUTHOR: &str = "@TheUnwelcomed";
 
@@ -255,6 +255,8 @@ mod swfinfo;
 mod ui;
 #[cfg(feature = "ruffle")]
 mod watchdog;
+#[cfg(feature = "ruffle")]
+mod web;
 #[cfg(feature = "ruffle")]
 mod widgets;
 
@@ -407,6 +409,49 @@ fn run_clear(gpu: &gpu::Gpu) -> Result<(), String> {
     Ok(())
 }
 
+/// 1.000.040: the way out of the title. Circle held ended in the system's error for the game.
+/// Returning from `ruffle_ps5_main` ends in the C runtime's exit(), whose static destructors run
+/// while RADV's, the sound's and the workers' threads are still at work: the likeliest cause. So the
+/// system is asked to end the title instead (shell/main.c V9, ps5_exit_to_home:
+/// sceSystemServiceLoadExec("exit"), the call BrowserPS5's title ends with), with everything still
+/// open, as when the title is closed from the home screen. The system ends the process from
+/// outside, so this waits. Still running 15 s later, or the call is not on this console: it comes
+/// back, and the title ends as it did before.
+#[cfg(feature = "ruffle")]
+fn leave(why: &str) {
+    extern "C" {
+        fn ps5_exit_to_home() -> i32;
+    }
+    say(&format!("exit: {why}: asking the system to end the title (sceSystemServiceLoadExec \"exit\"), not exit() and its destructors"));
+    let rc = unsafe { ps5_exit_to_home() };
+    if rc == -1000 {
+        say("exit: sceSystemServiceLoadExec is not bound on this console: ending as before (the system may show its error)");
+        return;
+    }
+    say(&format!("exit: sceSystemServiceLoadExec = 0x{:08x}; waiting for the system to end the title", rc as u32));
+    let asked = Instant::now();
+    while asked.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    say("exit: still running 15 s after that: ending as before (the system may show its error)");
+}
+
+/// 1.000.039: a TCP connection the console's way, for src/web.rs (the web helper goes to the payload
+/// loader on 127.0.0.1): the network library first (a title's sockets answer EACCES until
+/// sceNetInit: shell/main.c, ps5_net_init), then r5net's connect (std's socket(), or the plain one
+/// where the console refuses std's).
+#[cfg(feature = "ruffle")]
+fn web_connect(addr: &std::net::SocketAddr, timeout: Duration) -> std::io::Result<std::net::TcpStream> {
+    extern "C" {
+        fn ps5_net_init() -> i32;
+    }
+    let rc = unsafe { ps5_net_init() };
+    if rc == -1000 {
+        return Err(std::io::Error::other("the network library is not bound on this console"));
+    }
+    r5net::http::tcp_connect(addr, timeout)
+}
+
 /// Everything the title's screens and games share.
 #[cfg(feature = "ruffle")]
 pub(crate) struct App {
@@ -478,6 +523,17 @@ fn run_app(gpu: gpu::Gpu, paths: paths::Paths) -> Result<(), String> {
     }
     input.mouse_speed = settings.mouse_multiplier();
 
+    // 1.000.039: web games (src/web.rs). The links Ruffle5 comes with are written once, before
+    // the menu looks; and a hand-off to the web engine that never finished (the console lost power
+    // with the engine open) has the engine's settings put back by the helper.
+    for line in web::seed_links(&paths.games, &paths.data) {
+        say(&format!("     {line}"));
+    }
+    let web_console = web::Console::ps5(&paths.data, &paths.app);
+    if let Some(line) = web::recover(&web_console, web_connect) {
+        say(&format!("     {line}"));
+    }
+
     let mut menu = menu::Menu::new(&paths);
     {
         let mut ui = display.ui.lock().map_err(|_| "ui lock")?;
@@ -541,7 +597,10 @@ fn run_app(gpu: gpu::Gpu, paths: paths::Paths) -> Result<(), String> {
                 Some(menu::Action::Play(i)) => break Some(i),
                 Some(menu::Action::Quit) => break None,
                 Some(menu::Action::EditControls(i)) => {
-                    if let Some(g) = app.menu.games.get(i) {
+                    // 1.000.039: a web game's keys are the web engine's own
+                    if app.menu.games.get(i).is_some_and(|g| g.kind == menu::Kind::Web) {
+                        app.menu.toast("A web game's keys are set in the web engine: its menu, Controller as keyboard");
+                    } else if let Some(g) = app.menu.games.get(i) {
                         let target = editor::Target::Game { stem: g.stem.clone(), name: g.name.clone() };
                         let path = g.controls_path.clone();
                         editor = Some(editor::Editor::open(&app.paths, target, Some(&path)));
@@ -599,8 +658,41 @@ fn run_app(gpu: gpu::Gpu, paths: paths::Paths) -> Result<(), String> {
             app.badges.save();
             // let the writer thread finish
             std::thread::sleep(Duration::from_millis(300));
+            // 1.000.040: the system ends the title (no error box); back here only if it did not
+            leave("Circle held");
             return Ok(());
         };
+
+        // ---- 1.000.039: a web game is handed to the web engine, and Ruffle5 closes for it ----
+        // (src/web.rs: the helper answers before anything closes; on a no the menu is back)
+        if app.menu.games.get(gi).is_some_and(|g| g.kind == menu::Kind::Web) {
+            let (path, name, key) = app.menu.games.get(gi).map(|g| (g.path.clone(), g.name.clone(), g.key.clone())).unwrap_or_default();
+            say(&format!("web: {name} chosen ({path})"));
+            match web::hand_off(&web_console, &path, &name, web_connect) {
+                Ok(lines) => {
+                    for line in lines {
+                        say(&format!("web: {line}"));
+                    }
+                    app.library.mark_started(&key);
+                    say("web: closing for the web engine (the helper opens it once Ruffle5 is gone, and Ruffle5 again after it)");
+                    app.settings.save(&app.paths.file("settings.txt"));
+                    app.library.save();
+                    app.badges.save();
+                    // let the writer thread finish
+                    std::thread::sleep(Duration::from_millis(300));
+                    // 1.000.040: the clean way out (the helper waits for the system to have no app in front)
+                    leave("a web game goes to the web engine");
+                    return Ok(());
+                }
+                Err(e) => {
+                    // the first line is for the screen; a second one, the detail, for the log
+                    say(&format!("web: {name} not opened: {}", e.replace('\n', " | ")));
+                    toast(&format!("Ruffle5: {}", e.lines().next().unwrap_or("that web game could not be opened")));
+                    app.menu.toast("That web game was not opened (why is in the notification, and in ruffle.log)");
+                    continue;
+                }
+            }
+        }
 
         // ---- a game (again, while the quick menu says restart) ----
         let shockwave = app.menu.games.get(gi).is_some_and(|g| g.kind == menu::Kind::Shockwave);

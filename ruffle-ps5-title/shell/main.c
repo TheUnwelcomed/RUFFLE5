@@ -1,4 +1,4 @@
-/* PS5_RUFFLE_SHELL_V8 — the C shell of the Ruffle PS5 title.
+/* PS5_RUFFLE_SHELL_V9 — the C shell of the Ruffle PS5 title.
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * Small on purpose: it does the few things that must happen from the title executable itself,
@@ -25,6 +25,16 @@
  * V8 (1.000.032): ruffle.log keeps the runs before this one. Each run is added after a line with the
  * console's date and time; past 1 MB the file is cut to its last 512 KB at a line start. Until now
  * every start emptied it, so a game that hung, then a restart, left nothing of the hang.
+ * V9 (1.000.040): the way out. The system showed its error for the game each time the title was
+ * closed with Circle held. What the title did there: it returned from main(), and the runtime's
+ * exit() ran the static destructors while RADV's, the sound's and the workers' threads were still
+ * at work (the likeliest cause; the console's own record of the crash was not seen). Now the
+ * system is asked to end the title (ps5_exit_to_home: sceSystemServiceLoadExec("exit", NULL)), and
+ * the title waits to be ended from outside. It is the call BrowserPS5's title ends with (its
+ * poc/browser/title/title.cpp: "Returning from main() ran exit(), and ... a destructor crashed
+ * there"; with LoadExec "the app left with the front free"), and what PS4 homebrew does. The Rust
+ * side asks while everything is still open (src/lib.rs, leave()), as when the title is closed from
+ * the home screen; main() asks too, for the ends that come back here (a start that failed).
  */
 #include <stdarg.h>
 #include <stdint.h>
@@ -175,6 +185,23 @@ int ps5_net_init(void)
 void ps5_hid_preload(void);
 int32_t ps5_hid_sysmodule_rc(int which);
 
+/* V9: asks the system to end the title and come back to the home screen. The system's answer, or
+ * -1000 when the console (or the SDK the title was linked with) does not have the call; the caller
+ * then waits: the process is ended from outside. Weak, as shell/hid.c's optional import is: with an
+ * SDK whose libSceSystemService stub lacked it the link still succeeds and this answers -1000. */
+__attribute__((weak)) int sceSystemServiceLoadExec(const char *path, char *const argv[]);
+static int g_exit_asked;
+int ps5_exit_to_home(void)
+{
+    int (*volatile f)(const char *, char *const[]) = sceSystemServiceLoadExec;
+    if (!f || ps5_import_missing("sceSystemServiceLoadExec"))
+        return -1000;
+    g_exit_asked = 1;
+    if (g_log)
+        fflush(g_log);
+    return f("exit", NULL);
+}
+
 /* Rust entry (src/lib.rs). */
 int ruffle_ps5_main(const char *data_dir, const char *games_dir, const char *mappings_dir);
 
@@ -192,7 +219,7 @@ int main(int argc, char **argv)
     local_time_text(when, sizeof when);
     snprintf(line, sizeof line, "\n==== Ruffle5 started %s ====", when);
     ps5_log(line);
-    ps5_log("ruffle-ps5 shell (PS5_RUFFLE_SHELL_V8) up");
+    ps5_log("ruffle-ps5 shell (PS5_RUFFLE_SHELL_V9) up");
     if (dropped > 0) {
         snprintf(line, sizeof line, "log: %ld KB of older runs cut (it keeps about %ld KB)", dropped / 1024, LOG_KEEP / 1024);
         ps5_log(line);
@@ -219,6 +246,20 @@ int main(int argc, char **argv)
     int failures = ruffle_ps5_main(DATA_DIR, GAMES_DIR, MAPPINGS_DIR);
     snprintf(line, sizeof line, "ruffle-ps5 returned %d", failures);
     ps5_log(line);
+    /* V9: not exit() and its destructors, if the system will end the title instead. (Where the
+     * Rust side asked already and is back here, the system did not: the old end follows.) */
+    if (!g_exit_asked) {
+        int rc = ps5_exit_to_home();
+        snprintf(line, sizeof line, "exit: sceSystemServiceLoadExec(\"exit\") = 0x%08x (asked by the shell)%s", (unsigned)rc,
+                 rc == -1000 ? ": not bound on this console, exit() follows" : "; waiting for the system to end the title");
+        ps5_log(line);
+        if (rc != -1000) {
+            const struct timespec tenth = {0, 100000000L};
+            for (int i = 0; i < 100; i++)
+                nanosleep(&tenth, NULL);
+            ps5_log("exit: still running 10 s after that: exit() follows (the system may show its error)");
+        }
+    }
     if (g_log) fclose(g_log);
     return failures;
 }

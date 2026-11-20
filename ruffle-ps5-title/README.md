@@ -97,6 +97,8 @@ two settings can be compared on the same game.
 | `tools/fetch-ruffle.sh`, `tools/ruffle-dirplayer.patch` | Ruffle's crates at the pinned revision in `vendor/ruffle`, with what Lingo asks of a Flash member (`core/src/dirplayer.rs`) (1.000.036) |
 | `src/fsutil.rs` | writing files safely; removing a game's folder with the calls the console allows a title (no `lstat`, 1.000.034), or moving it to `games/.ruffle5-trash` when it refuses (1.000.032) |
 | `src/watchdog.rs` | names the step of a game's loop that takes 5 s or more, in ruffle.log (1.000.032) |
+| `src/web.rs` | web games: a link file's address, the request to the web helper, the helper sent to the console's payload loader, its answer (1.000.039) |
+| `web/r5web.c` | the web helper, a payload of its own (`web/r5web.elf` in the title's folder): waits for Ruffle5 to close, points the web engine (BrowserPS5 RN) at the game, opens it, puts its settings back, opens Ruffle5 again; `web/r5web_test.c` runs its file work and waits on a PC (1.000.039) |
 | `src/background.rs` | the menu's moving background: ruffle.rs's logo animation, played by Ruffle at the display's size |
 | `src/widgets.rs` | the shared look: Ruffle's colours, buttons, hints, focus halo/ring, ribbons, sparks, easing |
 | `src/ui.rs` | the 2D renderer: one instanced SDF-quad pipeline (rounded rects, rings, glows, sheared ribbons, pictures), text, clipping |
@@ -118,7 +120,7 @@ two settings can be compared on the same game.
 | `src/audio.rs` | Ruffle's mixer → AudioOut: mixed in f32, clamped to s16 |
 | `src/swfinfo.rs` | a SWF's header (version, size, fps, frames) without inflating the movie |
 | `src/paths.rs`, `src/fsutil.rs` | where things live; durable and background writes |
-| `shell/main.c` | the C title shell: `sceAgcInit`, the ICD entry, toasts, the folders, `sceNetInit` for Flash Browser, the resolver's log lines |
+| `shell/main.c` | the C title shell: `sceAgcInit`, the ICD entry, toasts, the folders, `sceNetInit` for Flash Browser, the resolver's log lines, the way out (`sceSystemServiceLoadExec("exit")`, 1.000.040) |
 | `shell/pad.c` | scePad / AudioOut |
 | `Custom Mappings/` | presets shipped in the title's Custom Mappings folder (`dadnme` so far) |
 | `controls.txt` | the mapping file's format and the defaults, shipped as a commented example |
@@ -127,6 +129,38 @@ two settings can be compared on the same game.
 | `fonts/` | Inter Regular/SemiBold, Montserrat Medium (SIL OFL 1.1), embedded; `liberation/`: Liberation Sans, Serif and Mono (SIL OFL 1.1) for Shockwave text |
 | `build-title.sh` | links the Rust staticlib + RADV archive + runtime into a PPSA title (needs PS5_Vulkan) |
 | `tools/online-check.sh` | asks the online sources from the build server, with the same code, and packs the answers |
+| `tools/pack-crates.sh` | packs the crates cargo downloaded for this build (and `Cargo.lock`) into parts of 20 MB, so the title can be compiled and tested elsewhere before a build reaches you (1.000.040; from 1.000.041 the archive carries no owner's names) |
+| `tools/webkit-recon.sh` | what the server has for building a web engine itself; it only looks (1.000.039) |
+| `tools/scrub-paths.py` | takes the build machine's folder paths out of the linked title and the web helper, same length, nothing moved; `build-title.sh` runs it (1.000.041) |
+| `tools/repo-audit.sh` | what the build server holds that the repository does not: files, changes made by hand in the outside checkouts (as patches), the toolchain as it is. It only looks, and its zip names neither the server nor the account (1.000.041) |
+
+## What is shipped names no build machine (1.000.041)
+
+Compilers write the path of every source file into a program: Rust for the place a panic names, C
+for `__FILE__`. Built on a server, those paths begin with the builder's home folder, and a home
+folder's path holds the account's name; `eboot.bin` is what gets handed on. From 1.000.041
+`build-title.sh` (V12) runs `tools/scrub-paths.py` on the linked title and on `web/r5web.elf`
+before they are converted and signed. Every such path is overwritten with `/builder` and
+underscores of the same length, so nothing in the file moves and a panic still names its crate,
+file and line. The table of library names the converter reads is left alone (what stays there is
+counted and said), and the converter's output is looked at once more. The build log says what was
+done:
+
+    ✓ llvm-pie.elf: N place(s) that named this machine's folders now read /builder____ (same length: nothing moved)
+    ✓ eboot.elf: this machine's folder paths are not in it
+
+`R5_KEEP_PATHS=1 ./build-title.sh ...` leaves the paths in. To look at a build made before:
+`python3 tools/scrub-paths.py --check --prefix "$HOME" build/llvm-pie.elf`.
+
+The same care in what the tools write for sending. The archives (`tools/pack-crates.sh`, the
+probes' zips, the build's zip, `apply-update.sh`'s backup) carry no owner's names or ids. The
+reports (`crayon-probe`, `dcr-probe`, `tools/webkit-recon.sh`, `tools/repo-audit.sh`) say `~` for
+the home folder and do not name the host. A build log and a pasted terminal still show the
+server's paths: fine to send to whoever helps, not to post.
+
+Checked on a PC: a C and a Rust program built under a made-up home folder still run and name the
+neutral path; files that are empty, missing, cut short or without section headers; a 400 MB file
+(0.6 s). Not yet run by a build on the server: its first build shows the two lines above.
 
 ## On the console
 
@@ -135,6 +169,8 @@ two settings can be compared on the same game.
 | `/data/homebrew/PPSA99620/games/` | your games (`*.swf`, or one game per sub-folder); also `ruffle5/` on a USB drive; games from Flash Browser, each in its folder with `cover.png` and `online.txt` (a Flashpoint game: its game data's `content/` too) |
 | `/data/homebrew/PPSA99620/Custom Mappings/` | every controls file: the shipped presets, the ones the editor writes, `_All Games.controls.txt` |
 | `/data/ruffle5/` | `ruffle.log`, `settings.txt`, the library and badges, `saves/`, `covers/` |
+| `/data/homebrew/PPSA99620/web/` | `r5web.elf`, the web helper (1.000.039): copy it with each new build, as `eboot.bin` |
+| `/data/ruffle5/web/` | the web helper's files (1.000.039): `r5web.log` (and `r5web.log.1`, the run before), `restore.txt` while the web engine is open, `no-return` if you make it |
 
 Ruffle5 used `/data/ruffle` before 1.000.020; Ruffle-Flash-PS5 uses that folder too, so Ruffle5 now
 keeps its own. Mapping files found in the old places (`/data/ruffle/*.controls.txt`,
@@ -344,6 +380,81 @@ ruffle.log gets a "Shockwave 3D" line every 5 s: 3D sprite frames, triangles and
 and the milliseconds a frame takes (in all, setting up the draws, writing the pixels) on how many
 threads.
 
+## Web games (1.000.039)
+
+A web game — a Crayon game from app.usecrayon.ai, or any page that needs WebGL 2, Web Audio and a
+JavaScript JIT — is not a file Ruffle or DirPlayer can play. It needs a browser engine, and one
+exists for jailbroken consoles: BrowserPS5 RN (github.com/ramalhoboss/BrowserPS5,
+GPL-3.0-or-later), WebKit drawing through ANGLE and Mesa's zink on the RADV driver this title uses
+too. It is not a library: it is a title of its own (PPSA97024) whose interface and network process
+are payloads, started through the console's payload loader (port 9021) at every launch, and its
+own build guide says it has not yet been built from scratch on another machine. So Ruffle5 does not
+contain the engine. A web game here is a link, and playing it hands the console over:
+
+| step | who | what |
+|---|---|---|
+| 1 | Ruffle5 (`src/web.rs`) | writes `/data/ruffle5/web/request.txt` (the address, the name, the keys), sends `web/r5web.elf` to the payload loader on 127.0.0.1:9021, waits for `ack.txt` |
+| 2 | the helper (`web/r5web.c`) | checks what a title cannot see — BrowserPS5 RN is installed, no update of it is waiting — and answers yes, or why not (a no is a notification, and the menu stays) |
+| 3 | Ruffle5 | saves and closes, as on Circle held (1.000.040: the system is asked to end it, no error box) |
+| 4 | the helper | waits until no app has been in front for 2 s, then 2 s more; writes what it will change to `restore.txt`; in the engine's `settings.txt` makes the game the home page and the start "home"; gives the site "Controller as keyboard" the first time; adds a user script that asks for the whole screen at the first press; asks the system for PPSA97024 |
+| 5 | the helper | sleeps while the engine is open; 6 s after it is gone puts the engine's files back as they were, checks them once more, and asks the system for Ruffle5 again |
+
+Why a helper: a title cannot start a program and cannot see `/user`, where the engine keeps its
+settings; a payload can. Why the waits: BrowserPS5's own notes record the console going down twice
+when a title was asked for while another's processes were still ending (its `play_after`, whose
+pattern the helper follows).
+
+**What you need on the console**: BrowserPS5 RN installed and opened once by itself (its README
+says how; it was tested by its author on firmware 13.60 only), and what it needs at every start:
+a payload loader on port 9021 (etaHEN's) and ShadowMountPlus. And `web/r5web.elf` beside
+`eboot.bin`: build-title.sh puts it in `build/app/PPSA99620/web/`.
+
+**A link** is a text file, `<name>.url` (or `.weblink`), in the games folder, or in a folder of
+its own with a `cover.png`:
+
+    https://app.usecrayon.ai/play/76dbd04f-0684-4486-8cc4-eae0585295e8
+
+is enough. More, if you like, one `key = value` a line: `title = Goku: Four-Star Road`;
+`keys = arrows`, `wasd` or `off` (what the controller is on that site the first time); `fullscreen
+= off`. A Windows Internet shortcut is read too. The first start of 1.000.039 writes two into the
+games folder: **Crayon Arcade** (Crayon's own list of games, to pick from with the engine's
+cursor) and **Goku - Four-Star Road** (the test game). Deleted, they stay deleted. The menu lists
+links as WEB GAME, in the category Web (R2); Favorites and Recent work; Triangle (the controls
+editor) does not apply.
+
+**In the engine**: the left stick moves the cursor and Cross clicks. A click of the touch pad
+gives the controller to the game — the D-pad and left stick are the arrow keys (or W A S D), Cross
+is space, Square / Triangle / Circle are Z / X / C (J / K / L with W A S D), L1 Q, R1 E, L2
+Shift, R3 Enter, Options Esc, the right stick the mouse and R2 its button — and another click
+takes it back. Options (with the controller back) opens the engine's menu: Controller as keyboard
+(arrows, W A S D, off: kept by the engine for each site), Full screen, Quit. The first press on
+the game's page asks for the whole screen; Circle (with the controller back) leaves it. Quit, or
+closing the app from the PS button, ends the game: about 12 seconds later Ruffle5 is open again
+(a notification says so). An empty file `/data/ruffle5/web/no-return` turns the coming back off.
+
+**What is changed in the engine, and put back**: `settings.txt`'s `startup`, `home_kind`,
+`home_url`, `fullscreen`, `gamepad` (and `last_url`, which the engine writes); `last-tabs.txt`;
+one user script in `extensions/`. A line for the site in `padkeys.txt` is added once and then left
+to the engine's own menu. If the console loses power with the engine open, `restore.txt` is still
+there: the next start of Ruffle5 sends the helper to put things back. Nothing else of the engine's
+is read or written; its history will list the game's page, as for any page.
+
+**Browsing Crayon's games** is Crayon's own Arcade page in the engine. Ruffle5 does not fetch
+Crayon's list itself: Crayon has no public API, and its terms (14 October 2026) do not allow
+scraping or automated access it has not approved.
+
+**Built on the server, not yet run on a console.** The build of 1.000.040 (20 November 2026)
+compiled the new Rust and the helper, linked, converted and signed. Checked on a PC: `src/web.rs`'s tests (the link format, the request,
+the helper sent to a stand-in loader, each refusal), and `web/r5web_test.c` (the helper's file
+work and every wait against a pretend console: there and back, the engine not starting, another
+app started meanwhile, the engine writing its settings late, a run cut off). The system calls are
+the ones BrowserPS5's `play_after` makes. What the first run on a console will show is in
+`/data/ruffle5/web/r5web.log` — send it with `ruffle.log`.
+
+This does not change Flash or Shockwave. In particular the web engine's JavaScript JIT does
+nothing for Shockwave 3D: DirPlayer here is already native code, and its 3D is slow because
+`softgl` draws it on the CPU (above), not because of an interpreter.
+
 ## The menu
 
 The look is Ruffle's: its blue and orange, its logo beside the name, and the ruffle.rs logo
@@ -360,10 +471,24 @@ between games, and a ribbon wipe carries you into a game and back out.
 | Triangle | this game's controls editor |
 | Square | favourite / unfavourite |
 | L2 | search (on-screen keyboard, or type on a USB keyboard); the keyboard shows what is typed (1.000.033) |
-| R2 | category (1.000.033): All · Flash · Shockwave · Shockwave 3D · Animations, each with its count |
+| R2 | category (1.000.033): All · Flash · Shockwave · Shockwave 3D · Web (1.000.039) · Animations, each with its count |
 | L1 / R1 | Games · Favorites · Recent · Badges · Flash Browser · Settings |
 | OPTIONS | delete the focused game (1.000.028): Cross deletes, Circle keeps; its saves, cover and play time stay |
 | Circle, held | close Ruffle5 |
+
+**Closing** (1.000.040). Until now Circle held ended in the system's error for the game. The title
+returned from `main()`, and the runtime's `exit()` ran the static destructors while RADV's, the
+sound's and the workers' threads were still at work: the likeliest cause (BrowserPS5's title
+crashed exactly there; the console's own record of Ruffle5's crash was not seen). Now Ruffle5 saves, then asks
+the system to end it (`sceSystemServiceLoadExec("exit")`, `shell/main.c` V9) with everything still
+open, as when a title is closed from the home screen, and waits to be ended from outside. It is
+the call BrowserPS5's title ends with, for the same reason. ruffle.log's last lines are then
+`exit: Circle held: asking the system to end the title ...` and `exit: sceSystemServiceLoadExec =
+0x...`; a line `still running 15 s after that` means the console did not end it, and the old end
+(with its error) followed. A start that fails leaves the same way. The build of 1.000.040 has one
+import more than 1.000.038's (413 for 412): this call, which the SDK's library has, so it is
+bound at link time; whether the console's own library answers it on a given firmware is what
+`ps5_exit_to_home` asks first. Not yet run on a console.
 
 **Categories** (1.000.033, R2 on Games, Favorites and Recent; All at each start): every game is in
 one of Flash, Shockwave, Shockwave 3D and Animations. A Director game is *Shockwave 3D* when one of

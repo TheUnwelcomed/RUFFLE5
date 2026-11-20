@@ -26,6 +26,12 @@ pub extern "C" fn ps5_net_init() -> c_int {
     0
 }
 
+/// 1.000.040: no system to end the test program: "not bound", so `leave()` comes straight back.
+#[no_mangle]
+pub extern "C" fn ps5_exit_to_home() -> c_int {
+    -1000
+}
+
 #[no_mangle]
 pub extern "C" fn ps5_vk_get_instance_proc_addr() -> *const c_void {
     std::ptr::null()

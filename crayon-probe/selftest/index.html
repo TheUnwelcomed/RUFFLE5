@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- crayon-probe's self-test: a small page that does what a web game does (WebGL 2, Web Audio, keys,
+     the mouse, storage, WebAssembly), with nothing fetched from anywhere. If the probe's pictures
+     show the spinning shape and its report lists these features, the probe works on this machine.
+     SPDX-License-Identifier: GPL-3.0-or-later -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>crayon-probe self-test</title>
+<link rel="icon" href="data:,">
+<style>
+  html, body { margin: 0; height: 100%; background: #101828; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #hud { position: fixed; left: 24px; top: 20px; color: #e8eefc; font: 600 22px/1.4 system-ui, sans-serif; white-space: pre; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<div id="hud">starting…</div>
+<script>
+'use strict';
+const canvas = document.getElementById('c'), hud = document.getElementById('hud');
+const state = { keys: {}, clicks: 0, spin: 1, x: 0, frames: 0, audio: 'not started', wasm: 'no', best: 0 };
+window.selftest = { state: () => JSON.stringify({ clicks: state.clicks, x: +state.x.toFixed(2), held: Object.keys(state.keys), audio: state.audio, wasm: state.wasm, frames: state.frames }) };
+
+const gl = canvas.getContext('webgl2', { antialias: true, alpha: false });
+if (!gl) {
+  hud.textContent = 'no WebGL 2 here';
+  console.error('selftest: no WebGL 2 context');
+} else {
+  console.log('selftest: ' + gl.getParameter(gl.VERSION) + ', ' + gl.getParameter(gl.SHADING_LANGUAGE_VERSION));
+  gl.getExtension('EXT_color_buffer_float');
+  const vs = `#version 300 es
+    layout(location=0) in vec3 p; layout(location=1) in vec3 col; uniform mat4 m; out vec3 v;
+    void main() { v = col; gl_Position = m * vec4(p, 1.0); }`;
+  const fs = `#version 300 es
+    precision mediump float; in vec3 v; out vec4 o; uniform float lit;
+    void main() { o = vec4(v * lit, 1.0); }`;
+  const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) console.error('selftest: shader: ' + gl.getShaderInfoLog(s)); return s; };
+  const prog = gl.createProgram();
+  gl.attachShader(prog, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(prog);
+  // a cube: 8 corners, 12 triangles
+  const P = [], C = [];
+  for (let i = 0; i < 8; i++) { const x = i & 1 ? 1 : -1, y = i & 2 ? 1 : -1, z = i & 4 ? 1 : -1; P.push(x, y, z); C.push(0.25 + 0.75 * (i & 1), 0.3 + 0.7 * ((i >> 1) & 1), 0.35 + 0.65 * ((i >> 2) & 1)); }
+  const I = [0,1,3, 0,3,2, 4,6,7, 4,7,5, 0,4,5, 0,5,1, 2,3,7, 2,7,6, 0,2,6, 0,6,4, 1,5,7, 1,7,3];
+  const vao = gl.createVertexArray(); gl.bindVertexArray(vao);
+  const buf = (data, loc) => { const b = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(data), gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(loc); gl.vertexAttribPointer(loc, 3, gl.FLOAT, false, 0, 0); };
+  buf(P, 0); buf(C, 1);
+  const ib = gl.createBuffer(); gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ib); gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(I), gl.STATIC_DRAW);
+  const um = gl.getUniformLocation(prog, 'm'), ulit = gl.getUniformLocation(prog, 'lit');
+  let angle = 0, last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.1, (now - last) / 1000); last = now; state.frames++;
+    if (canvas.width !== innerWidth || canvas.height !== innerHeight) { canvas.width = innerWidth; canvas.height = innerHeight; }
+    if (state.keys.ArrowRight || state.keys.d) state.x = Math.min(0.6, state.x + dt * 0.4);
+    if (state.keys.ArrowLeft || state.keys.a) state.x = Math.max(-0.6, state.x - dt * 0.4);
+    angle += dt * state.spin;
+    const a = canvas.width / canvas.height, c = Math.cos(angle), s = Math.sin(angle), k = 0.32, c2 = Math.cos(angle * 0.7), s2 = Math.sin(angle * 0.7);
+    // rotate about Y then X, scale, move by state.x; no perspective needed for a test
+    const m = new Float32Array([ k * c / a, k * s * s2, -k * s * c2 * 0.5, 0,   0, k * c2, k * s2 * 0.5, 0,   k * s / a, -k * c * s2, k * c * c2 * 0.5, 0,   state.x, 0, 0, 1 ]);
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0.06, 0.09, 0.16, 1); gl.clearDepth(1); gl.enable(gl.DEPTH_TEST);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+    gl.useProgram(prog); gl.uniformMatrix4fv(um, false, m); gl.uniform1f(ulit, state.keys[' '] ? 1.6 : 1.0);
+    gl.bindVertexArray(vao); gl.drawElements(gl.TRIANGLES, I.length, gl.UNSIGNED_SHORT, 0);
+    if (state.frames % 30 === 0) { try { navigator.getGamepads(); } catch (e) {} }
+    hud.textContent = 'crayon-probe self-test\nframes ' + state.frames + '   clicks ' + state.clicks + '   x ' + state.x.toFixed(2) +
+      '\nheld: ' + (Object.keys(state.keys).join(' ') || '-') + '\nsound: ' + state.audio + '   wasm: ' + state.wasm;
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+}
+addEventListener('keydown', (e) => { if (!state.keys[e.key]) console.log('selftest: key down ' + (e.key === ' ' ? 'Space' : e.key)); state.keys[e.key] = true; e.preventDefault(); });
+addEventListener('keyup', (e) => { delete state.keys[e.key]; });
+addEventListener('mousedown', (e) => {
+  state.clicks++; state.spin = -state.spin;
+  console.log('selftest: click ' + state.clicks + ' at ' + e.clientX + ',' + e.clientY);
+  try {
+    const ac = window.__ac || (window.__ac = new AudioContext());
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.frequency.value = 440 + 110 * (state.clicks % 4); g.gain.value = 0.05; o.connect(g); g.connect(ac.destination); o.start(); o.stop(ac.currentTime + 0.15);
+    state.audio = ac.state + ' ' + ac.sampleRate + ' Hz';
+    ac.resume().then(() => { state.audio = ac.state + ' ' + ac.sampleRate + ' Hz'; });
+  } catch (err) { state.audio = 'failed: ' + err.message; console.warn('selftest: sound: ' + err.message); }
+  try { localStorage.setItem('selftest.clicks', String(state.clicks)); } catch (err) {}
+});
+// the smallest WebAssembly module there is: a header and nothing else
+WebAssembly.instantiate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])).then(() => { state.wasm = 'yes'; console.log('selftest: WebAssembly ok'); },
+  (e) => { state.wasm = 'failed'; console.warn('selftest: WebAssembly: ' + e.message); });
+</script>
+</body>
+</html>
