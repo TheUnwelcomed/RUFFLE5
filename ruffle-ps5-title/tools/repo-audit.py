@@ -38,7 +38,7 @@ import subprocess
 import sys
 import zipfile
 
-VERSION = "1"
+VERSION = "2"
 REPO_URL = os.environ.get("R5_AUDIT_URL", "https://github.com/TheUnwelcomed/RUFFLE5.git")
 BRANCH = os.environ.get("R5_AUDIT_BRANCH", "shockwave")
 HOME = os.path.expanduser("~").rstrip("/") or "/"
@@ -293,7 +293,7 @@ def compare(repo):
     if os.path.realpath(PROJ) != os.path.realpath(HOME):
         for name in sorted(os.listdir(PROJ)):
             full = os.path.join(PROJ, name)
-            if name in repo_top or os.path.islink(full):
+            if name in repo_top or name in SKIP_DIRS or os.path.islink(full):      # .git is section 0's
                 continue
             if os.path.isdir(full):
                 files = walk(full)
@@ -357,10 +357,16 @@ def checkout(path, label):
     say("    from:   {}".format("(no origin: made here, or its remote was removed)" if origin.startswith(("error", "fatal")) else origin))
     say("    commit: {}".format(run(["git", "-C", path, "log", "-1", "--format=%H %ad %s", "--date=short"])[:150]))
     say("    branch: {}".format(run(["git", "-C", path, "rev-parse", "--abbrev-ref", "HEAD"])))
-    changed = run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], timeout=180)
+    # what differs in a file's content, apart from files whose executable bit alone was set
+    # (build-radv-server.sh sets it on the repositories' scripts: git then lists each as changed)
+    changed = run(["git", "-C", path, "-c", "core.fileMode=false", "status", "--porcelain", "--untracked-files=no"], timeout=180)
     lines = [x for x in changed.splitlines() if x.strip()]
+    with_modes = [x for x in run(["git", "-C", path, "status", "--porcelain", "--untracked-files=no"], timeout=180).splitlines() if x.strip()]
+    bits = len(with_modes) - len(lines) if not changed.startswith("(") else 0
+    if bits > 0:
+        say("    executable bit set on {} script(s) (no content changed in them)".format(bits))
     if not lines:
-        say("    changed by hand: nothing (tracked files are as the commit has them)")
+        say("    changed by hand: nothing (the content of tracked files is as the commit has it)")
     elif changed.startswith("("):
         say("    changed by hand: {}".format(changed))
     else:
@@ -369,7 +375,7 @@ def checkout(path, label):
             say("      " + x)
         if len(lines) > 60:
             say("      ... {} more".format(len(lines) - 60))
-        diff = run(["git", "-C", path, "diff", "HEAD"], timeout=300)
+        diff = run(["git", "-C", path, "-c", "core.fileMode=false", "diff", "HEAD"], timeout=300)
         if len(diff.encode("utf-8", "replace")) > MAX_PATCH:
             say("    (the changes are {} KB as a patch: not taken along)".format(len(diff) // 1000))
         elif PRIVATE_TEXT.search(diff):
@@ -421,6 +427,9 @@ def toolchain():
     if os.path.isdir(sdk):
         say("  prospero-clang: {}".format(first_line(run([os.path.join(sdk, "bin/prospero-clang"), "--version"]))))
         say("  top level: {}".format(" ".join(sorted(os.listdir(sdk)))[:300]))
+        revision = os.path.join(sdk, ".ps5-sdk-revision")
+        if os.path.isfile(revision) and is_text(revision):
+            say("  .ps5-sdk-revision: {}".format(" | ".join(read_text(revision).split("\n")[:4]).strip(" |")[:200]))
         for rel in ("target/lib/libps5platform.a", "target/lib/libkernel_web.so", "target/lib/libSceSystemService.so"):
             p = os.path.join(sdk, rel)
             say("  {}: {}".format(rel, "{} bytes, sha256 {}".format(os.path.getsize(p), sha256(p)[:16]) if os.path.isfile(p) else "not there"))

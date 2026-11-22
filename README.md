@@ -42,9 +42,9 @@ None of this is in the repository; the scripts fetch it, at these versions.
 
 | what | from | pinned by |
 |---|---|---|
-| Rust nightly with `rust-src` | rustup | not pinned: the nightly the server has (1.000.038 was built with cargo 1.101.0-nightly, 3960fa69b 2026-10-12). `ruffle-ps5-title/tools/repo-audit.sh` writes down the exact one |
+| Rust nightly with `rust-src` | rustup | the scripts take `nightly` as it is installed; the one that built 1.000.038 to 1.000.041 is rustc 1.101.0-nightly (07e526db9 2026-10-19), `nightly-2026-10-20` |
 | LLVM 18.1.8 | llvm-project's release tarball; apt.llvm.org's jammy packages for the host tools | the addresses in `ruffle-ps5-m1/build.sh` and `ruffle-ps5-title/build-radv-server.sh` |
-| PS5_Vulkan, PS5_Mesa, PS5_PayloadSDK | github.com/mihawk-99 | Mesa by commit (`MESA_REV` in `build-radv-server.sh`); the other two at the commit that was cloned, which the audit writes down |
+| PS5_Vulkan, PS5_Mesa, PS5_PayloadSDK | github.com/mihawk-99 | each by commit in `build-radv-server.sh` (Mesa: `MESA_REV`; the other two from v15, on a fresh clone) |
 | the ps5-payload-dev SDK | its releases: v0.42 under PS5_Vulkan's platform layer, v0.43 for milestone 1 | PS5_Vulkan's setup script; `ruffle-ps5-m1/build.sh --get-sdk` |
 | wgpu v30.0.1, Ruffle be342ba, DirPlayer b9b9466 | their repositories | `build-title.sh`, `tools/fetch-ruffle.sh`, `tools/fetch-dirplayer.sh`; each one's patch is in `ruffle-ps5-title/tools/` |
 | 478 crates | crates.io | `ruffle-ps5-title/Cargo.lock` (in the repository from 1.000.041) |
@@ -53,7 +53,9 @@ None of this is in the repository; the scripts fetch it, at these versions.
 Two things take hours or a working network to get back and are worth a copy outside the build
 server: the static RADV archive (about 260 MB, built from the first three repositories) and the
 crates (`ruffle-ps5-title/tools/pack-crates.sh`). `ruffle-ps5-title/tools/repo-audit.sh` lists
-what else a server holds that this repository does not.
+what else a server holds that this repository does not. What it found on the build server on
+20 November 2026 (every version, commit and checksum of the toolchain) is in
+`docs/toolchain-2026-11-20.md`.
 
 `apply-update.sh` (beside this file) puts this tree's `ruffle-ps5-title/` into the folder a server
 already builds from: it saves what it replaces, leaves `build/`, `target/`, `vendor/` and

@@ -115,7 +115,7 @@ stub set.
 
 ## 5. Milestone 1 status (2026-10-20)
 
-Built on the Bytesized host (Ubuntu 22.04, no root): LLVM 18.1.8 tarball in `~/llvm18`, rustup
+Built on the build server (Ubuntu 22.04, no root): LLVM 18.1.8 tarball in `~/llvm18`, rustup
 nightly 1.101 (2026-10-19) + rust-src, SDK v0.43 in `~/ps5-payload-sdk`. Four things the kit did not
 have on the first try, all now in it: cargo's `-Zjson-target-spec` (new gate for `.json` targets),
 no `_comment` key in a target spec (rustc rejects unknown keys), one cast in std's `readdir`
@@ -147,9 +147,9 @@ param, the tile, the loader profile, the CRT/allocator/resolver runtime and `sce
 all work for a title that is not Jelly5. Two fixes made on the way, both in the kit: the generated
 import table must use weak externs (the compiler folds `&f ? …` away otherwise, and the converter
 then refuses an image without `.data.rel.ro`); `evo_dns.c` needs an `evo_boot_log` definition.
-Next: the same title with `libps5_rust_hello.a` (built on the Bytesized host) in the library's place.
+Next: the same title with `libps5_rust_hello.a` (built on the build server) in the library's place.
 
-## 5d. Milestone 1 reached on the console (2026-10-20, 18:34 MDT)
+## 5d. Milestone 1 reached on the console (2026-10-20, 18:34)
 
 `PPSA99610` "Rust Hello" with `libps5_rust_hello.a` inside, launched from the Games row:
 **"Rust on PS5: 8 ok, 2 failed, 0.2 s"**, report at `/app0/ps5-rust-hello/report.txt`
@@ -180,7 +180,7 @@ What a title needs beyond a payload, all found on this console and all in the ki
    import table's externs weak (else folded away and the image lacks `.data.rel.ro`), `evo_boot_log`
    defined for `evo_dns.c`, `killpg` for std's `Child::kill`.
 
-## 5e. v7 on the console (2026-10-20, 18:43 MDT): 9 ok, 1 failed — and what the two leftovers are
+## 5e. v7 on the console (2026-10-20, 18:43): 9 ok, 1 failed — and what the two leftovers are
 
 v7 (eboot `6533fd69…`, `sceNetInit()` in the shell) ran clean through every check but `net`. Facts
 from `report.txt` plus the sources it was checked against:
@@ -203,7 +203,7 @@ from `report.txt` plus the sources it was checked against:
   probe (`ps5_c_dir_probe`) does the same for `open(O_DIRECTORY)`, `getdirentries(16K)` and
   `getdents(64K)`. Both lines start with `info  C side:` in `report.txt`.
 
-## 5f. v8 on the console (2026-10-20, 19:01 MDT): the probes answered both questions
+## 5f. v8 on the console (2026-10-20, 19:01): the probes answered both questions
 
 `report.txt`, v8 (eboot `8c5b02ef…`):
 
@@ -227,7 +227,7 @@ from `report.txt` plus the sources it was checked against:
 Title-specific requirement 6, then: **no `ioctl(FIONBIO)` in a title; use `fcntl(O_NONBLOCK)`.**
 Requirement 7: **directory reads need `getdents` with a 64 KiB buffer.** Both are in the shim.
 
-## 5g. v9 on the console (2026-10-20, 19:11 MDT): the sandbox, not the call
+## 5g. v9 on the console (2026-10-20, 19:11): the sandbox, not the call
 
 The v9 probe line: `F_GETFD=-1(errno 22) F_SETFD(CLOEXEC)=-1(errno 22) F_GETFL=0x2 ioctl(FIONBIO)=-1(errno 13)
 wrapped-FIONBIO=-1(errno 13) F_SETFL(O_NONBLOCK)=-1(errno 13) F_GETFL=0x6 connect=0 poll=1 … SO_ERROR=0`.
@@ -252,7 +252,7 @@ If A and B both fail, non-blocking sockets are off the table for an unelevated t
 loader runs blocking sockets on threads (`TcpStream::connect` without a timeout uses none of this;
 `SO_RCVTIMEO`/`SO_SNDTIMEO` work — the platform layer's FTP server uses them in a title).
 
-## 5h. v10 on the console (2026-10-20, 19:27 MDT): 10 ok, 0 failed — milestone 1 complete
+## 5h. v10 on the console (2026-10-20, 19:27): 10 ok, 0 failed — milestone 1 complete
 
 `net: connected to 1.1.1.1:443 (peer Some(1.1.1.1:443))`, through std's own `connect_timeout`.
 The probe line, which is now the reference for every socket decision in this project:
@@ -284,7 +284,7 @@ built on them (an HTTP client, a websocket, mio) work unchanged.
 Milestone 1 is therefore complete on hardware: Rust's std on the PS5 as a Games-row title, with
 threads, clocks, files, directories, 64 MB allocations, random, and TCP in and out of the sandbox.
 
-## 5i. Milestone 2, step 1 (2026-10-20, 19:40 MDT): the GL probe payload
+## 5i. Milestone 2, step 1 (2026-10-20, 19:40): the GL probe payload
 
 The GPU path for the payload build is pacbrew v0.41.1 (ps5-payload-dev/pacbrew-repo, released
 2026-10-10): Mesa 26.2.0 with RADV on the PS5's AGC (`-Dradv-winsys=ps5`), zink for OpenGL, EGL's
@@ -315,7 +315,7 @@ the `sdl2` crate (static, through `prospero-pkg-config`), glow from `SDL_GL_GetP
 `ruffle_render_glow` (GLSL ES 1.00, Ruffle LLC MIT/Apache, from the Vita port), `ruffle_core` with the
 null audio/navigator/ui backends first, playing a SWF from `/data/ruffle/`.
 
-## 5j. GL probe v2/v3 (2026-10-20, 20:00–20:21 MDT): the GPU is fine, the launching process is not
+## 5j. GL probe v2/v3 (2026-10-20, 20:00–20:21): the GPU is fine, the launching process is not
 
 - v2: RADV initialises in the payload (`[AgcDriver] Info - Initialized`, instance 1.4.354, "PlayStation 5
   GPU (RADV NAVI21)", one `VK_KHR_display` display); zink's `vkCreateDevice` returns
@@ -336,7 +336,7 @@ Rule for milestone 2, then: **the Ruffle payload is "homebrew" in websrv's sense
 launched from the Homebrew page as a big app.** Delivered: `GLProbe-homebrew.zip` (the v3 probe as
 `/data/homebrew/GLProbe/eboot.elf` with an icon, plus pacbrew v0.41.1's `websrv.elf`/`elfldr.elf`).
 
-## 5k. GL probe v3 as websrv homebrew (2026-10-20, 20:39 MDT): memory solved, AGC refuses the big-app process
+## 5k. GL probe v3 as websrv homebrew (2026-10-20, 20:39): memory solved, AGC refuses the big-app process
 
 Launched from websrv's Homebrew page: pid 152, uid 0, euid 0, **direct memory pool 12288 MB**, 16 MB and
 64 MB allocate and map — the budget question is closed. The new stop is one level down:
@@ -364,7 +364,7 @@ So the three launch paths measured today:
 | websrv Homebrew page (big app) | title image replaced, uid 0 | 12 GB | **sceAgcInit fails** |
 | John's elfldr spawn: `budget_set(0)` **before** exec into SceSpZeroConf (websrv's payload page `/elfldr`, or `elfldr.elf` on port 9021) | daemon-class, uid 0 | budget 0 (12 GB expected) | expected OK — the next run |
 
-## 5l. Milestone 3 begins: Ruffle as a title on static RADV (2026-10-20, 21:15 MDT)
+## 5l. Milestone 3 begins: Ruffle as a title on static RADV (2026-10-20, 21:15)
 
 The payload route is set aside: both launcher processes that have the direct-memory budget are
 refused by `libSceAgc` (`FS Table offset has shifted`, `sceAgcInit = 0x8a6c002f`), and the one that
