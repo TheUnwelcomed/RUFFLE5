@@ -76,6 +76,118 @@ index aa15ee18..6690cc01 100644
      // 0x200000 bytes = 2MiB — only for the WASM linker
      let target = std::env::var("TARGET").unwrap_or_default();
      if target.contains("wasm32") {
+diff --git a/vm-rust/src/director/chunks/config.rs b/vm-rust/src/director/chunks/config.rs
+index a6213828..9b043e7d 100644
+--- a/vm-rust/src/director/chunks/config.rs
++++ b/vm-rust/src/director/chunks/config.rs
+@@ -47,6 +47,13 @@ pub struct ConfigChunk {
+     /* 60 */ pub field29: u32,
+     /* 64 */ pub checksum: u32,
+     /* 68 */ pub remnants: Vec<u8>,
++
++    /// PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042): the movie's default palette, as ScummVM's
++    /// Cast::loadConfig reads it. `member > 0`: a palette cast member (in
++    /// `default_palette_castlib`); `member < 0`: a built-in palette, numbered as the score's
++    /// palette channel numbers them (-1 System Mac, -2 Rainbow, ...); 0: none read.
++    pub default_palette_castlib: i16,
++    pub default_palette_member: i16,
+ }
+ 
+ impl ConfigChunk {
+@@ -113,6 +120,31 @@ impl ConfigChunk {
+         let checksum = reader.read_u32().unwrap();
+         let remnants = reader.read_bytes(len as usize - reader.pos).unwrap();
+ 
++        // The movie's default palette (ScummVM Cast::loadConfig). `remnants` starts at offset 68,
++        // just past the checksum. Director 5+: field30 (2), defPaletteNum (2), chunkBaseNum (4),
++        // castLib (2), member (2). Director 4: field30 (2), member (2), in the internal cast. In
++        // this header the built-in palettes start at 0 and go down, where the score's palette
++        // channel starts them at -1 (0 there is "no change"): a member <= 0 is moved down by one.
++        let be_i16 = |b: &[u8], at: usize| -> Option<i16> {
++            b.get(at..at + 2).map(|x| i16::from_be_bytes([x[0], x[1]]))
++        };
++        let (mut default_palette_castlib, mut default_palette_member) = (0i16, 0i16);
++        if raw_version >= 0x4B1 {
++            if let (Some(lib), Some(member)) = (be_i16(remnants, 8), be_i16(remnants, 10)) {
++                default_palette_castlib = lib;
++                default_palette_member = if member <= 0 { member.saturating_sub(1) } else { member };
++            }
++        } else if raw_version >= 0x45B {
++            if let Some(member) = be_i16(remnants, 2) {
++                if member <= 0 {
++                    default_palette_member = member.saturating_sub(1);
++                } else {
++                    default_palette_castlib = 1;
++                    default_palette_member = member;
++                }
++            }
++        }
++
+         let config = ConfigChunk {
+             len: len,
+             file_version: file_version,
+@@ -150,6 +182,8 @@ impl ConfigChunk {
+             field29: field29,
+             checksum: checksum,
+             remnants: remnants.to_vec(),
++            default_palette_castlib,
++            default_palette_member,
+         };
+ 
+         let computed_checksum = config.compute_checksum(dir_endian);
+@@ -222,3 +256,52 @@ impl ConfigChunk {
+         (check & 0xFFFFFFFF) as u32
+     }
+ }
++
++#[cfg(test)]
++mod default_palette_tests {
++    // PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042): the default palette's place after the checksum
++    // (ScummVM Cast::loadConfig), read from a whole config chunk.
++    use super::ConfigChunk;
++
++    fn chunk(raw_version: u16, tail: &[u8]) -> Vec<u8> {
++        let mut b = vec![0u8; 68];
++        let len = (68 + tail.len()) as u16;
++        b[0..2].copy_from_slice(&len.to_be_bytes());
++        b[36..38].copy_from_slice(&raw_version.to_be_bytes());
++        b.extend_from_slice(tail);
++        b
++    }
++
++    fn read(bytes: &[u8]) -> ConfigChunk {
++        let mut reader = binary_reader::BinaryReader::from_u8(bytes);
++        ConfigChunk::from_reader(&mut reader, 0, binary_reader::Endian::Big).expect("config")
++    }
++
++    #[test]
++    fn director_5_reads_castlib_and_member() {
++        // field30, defPaletteNum, chunkBaseNum (4), castLib 2, member 7
++        let c = read(&chunk(0x4C1, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 7]));
++        assert_eq!((c.default_palette_castlib, c.default_palette_member), (2, 7));
++    }
++
++    #[test]
++    fn director_5_built_ins_move_down_by_one() {
++        // member 0 in this header is the first built-in (System Mac), -1 in the score's numbering
++        let c = read(&chunk(0x4C1, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]));
++        assert_eq!(c.default_palette_member, -1);
++        let c = read(&chunk(0x4C1, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFE]));
++        assert_eq!(c.default_palette_member, -3);
++    }
++
++    #[test]
++    fn director_4_reads_a_member_of_the_internal_cast() {
++        let c = read(&chunk(0x45D, &[0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0]));
++        assert_eq!((c.default_palette_castlib, c.default_palette_member), (1, 12));
++    }
++
++    #[test]
++    fn a_short_chunk_reads_none() {
++        let c = read(&chunk(0x4C1, &[0, 0]));
++        assert_eq!((c.default_palette_castlib, c.default_palette_member), (0, 0));
++    }
++}
 diff --git a/vm-rust/src/director/file.rs b/vm-rust/src/director/file.rs
 index c71aa4f1..fb567915 100644
 --- a/vm-rust/src/director/file.rs
@@ -2424,10 +2536,22 @@ index 8b702c18..79103875 100644
      let document = match web_sys::window().and_then(|w| w.document()) {
          Some(d) => d,
 diff --git a/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs b/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs
-index 296f6258..c592ed1b 100644
+index 296f6258..a9332a8a 100644
 --- a/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs
 +++ b/vm-rust/src/player/handlers/datum_handlers/cast_member_ref.rs
-@@ -1454,6 +1454,21 @@ impl CastMemberRefHandlers {
+@@ -1029,10 +1029,7 @@ impl CastMemberRefHandlers {
+                             let height = info_owned.height().max(1) as u16;
+                             let palettes_rc = player.movie.cast_manager.palettes();
+                             let palettes: &_ = &*palettes_rc;
+-                            let frame_palette = player
+-                                .movie
+-                                .score
+-                                .get_frame_palette(player.movie.current_frame);
++                            let frame_palette = player.current_movie_palette(); // 1.000.042
+                             let fg_rgb = resolve_color_ref(
+                                 palettes,
+                                 &ColorRef::PaletteIndex(info_owned.fore_color),
+@@ -1454,6 +1451,21 @@ impl CastMemberRefHandlers {
                  if prop.eq_ignore_ascii_case("filename") || prop.eq_ignore_ascii_case("pathname") {
                      let url = value.string_value()?;
                      return reserve_player_mut(|player| {
@@ -2727,7 +2851,7 @@ index dfbbfd7a..ee57ed2b 100644
              // Use from_f64 logic for flags
              let result = Datum::build_rect(
 diff --git a/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs b/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs
-index f4a22740..3e648b95 100644
+index f4a22740..c53335fd 100644
 --- a/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs
 +++ b/vm-rust/src/player/handlers/datum_handlers/sound_channel.rs
 @@ -1208,6 +1208,10 @@ pub struct SoundChannel {
@@ -2826,7 +2950,7 @@ index f4a22740..3e648b95 100644
 +            }
 +        };
 +        let (samples, rate, channels) = match &audio.compressed_data {
-+            Some(mp3) => match native_audio::decode_mp3_cached(mp3) {
++            Some(mp3) => match native_audio::decode_mp3_cached(mp3, sound_member.info.sample_count) {
 +                Some(decoded) => decoded,
 +                None => {
 +                    error!("start_sound: MP3 data that does not decode ({} bytes)", mp3.len());
@@ -4068,7 +4192,7 @@ index b9261949..2e287da5 100644
 +    }
 +}
 diff --git a/vm-rust/src/player/mod.rs b/vm-rust/src/player/mod.rs
-index 1c4a69a3..752bf15d 100644
+index 1c4a69a3..833c5b42 100644
 --- a/vm-rust/src/player/mod.rs
 +++ b/vm-rust/src/player/mod.rs
 @@ -54,6 +54,37 @@ pub mod console;
@@ -4235,7 +4359,43 @@ index 1c4a69a3..752bf15d 100644
                  }
              }
              if !is_label {
-@@ -3092,12 +3185,69 @@ impl DirPlayer {
+@@ -2037,8 +2130,34 @@ impl DirPlayer {
+     /// not into the system palette and not into whatever palette a source
+     /// bitmap happens to carry. Only an indexed bitmap's own pixels are read
+     /// through the bitmap's own palette.
++    ///
++    /// PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042), as ScummVM's Score::setLastPalette: an entry for a
++    /// palette that is not there, or with member 0, changes nothing; when the score sets none, the
++    /// movie's default palette applies if it is one of the movie's own palette members (South Park
++    /// "Ask Chef": its kitchen's stage colour is index 47 of counter.pict, blue; the system
++    /// palette's 47 is olive), then the system palette as before.
+     pub fn current_movie_palette(&self) -> crate::player::bitmap::bitmap::PaletteRef {
+-        self.movie.score.get_frame_palette(self.movie.current_frame)
++        use crate::player::bitmap::bitmap::{get_system_default_palette, PaletteRef};
++        let palettes = self.movie.cast_manager.palettes();
++        let exists = |palette: &PaletteRef| match palette {
++            PaletteRef::Member(member) => {
++                if member.cast_lib <= 0 {
++                    palettes.find_by_member(member.cast_member as u32).is_some()
++                } else {
++                    let slot = crate::player::handlers::datum_handlers::cast_member_ref::CastMemberRefHandlers::get_cast_slot_number(
++                        member.cast_lib as u32,
++                        member.cast_member as u32,
++                    );
++                    palettes.get(slot as usize).is_some()
++                }
++            }
++            _ => true,
++        };
++        self.movie
++            .score
++            .get_frame_palette_where(self.movie.current_frame, &exists)
++            .or_else(|| self.movie.default_cast_palette().filter(|p| exists(p)))
++            .unwrap_or_else(|| PaletteRef::BuiltIn(get_system_default_palette()))
+     }
+ 
+     pub fn get_hydrated_globals(&self) -> FxHashMap<Symbol, &Datum> {
+@@ -3092,12 +3211,69 @@ impl DirPlayer {
              .and_then(|t| t.film_loop.clone())
      }
  
@@ -4306,7 +4466,7 @@ index 1c4a69a3..752bf15d 100644
                  Ok(self.alloc_datum(Datum::String(stats)))
              },
              BuiltInSymbol::DatumSnapshot => {
-@@ -3107,7 +3257,7 @@ impl DirPlayer {
+@@ -3107,7 +3283,7 @@ impl DirPlayer {
              },
              BuiltInSymbol::DatumLeakScan => {
                  let stats = self.datum_leak_scan();
@@ -4315,7 +4475,7 @@ index 1c4a69a3..752bf15d 100644
                  Ok(self.alloc_datum(Datum::String(stats)))
              },
              BuiltInSymbol::SystemDate => {
-@@ -4095,7 +4245,7 @@ impl DirPlayer {
+@@ -4095,7 +4271,7 @@ impl DirPlayer {
              stack_trace.push_str(&self.format_scope_stack(5, 25));
              stack_trace.push_str("\nThis usually indicates a bug in the Director movie's scripts (e.g., a handler calling itself infinitely).\n");
              stack_trace.push_str("Note: If this is happening during frame events, it may be a re-entrant call issue.\n");
@@ -4324,7 +4484,7 @@ index 1c4a69a3..752bf15d 100644
              panic!("Stack overflow - infinite recursion in Lingo scripts");
          }
          let scope_ref = self.scope_count;
-@@ -4246,7 +4396,9 @@ impl DirPlayer {
+@@ -4246,7 +4422,9 @@ impl DirPlayer {
                              } else {
                                  next
                              };
@@ -4335,7 +4495,7 @@ index 1c4a69a3..752bf15d 100644
                              Some((member_ref, current, new_frame))
                          } else {
                              None
-@@ -4257,6 +4409,12 @@ impl DirPlayer {
+@@ -4257,6 +4435,12 @@ impl DirPlayer {
          
          // Process each filmloop
          for (member_ref, old_frame, new_frame) in active_filmloops {
@@ -4348,7 +4508,7 @@ index 1c4a69a3..752bf15d 100644
              // Skip if frame didn't change
              if old_frame == new_frame {
                  continue;
-@@ -4793,7 +4951,7 @@ where
+@@ -4793,7 +4977,7 @@ where
  {
      // `use ... as raw` (no trailing `(`) so the bulk `crate::player::spawn_player_local(`
      // → `spawn_player_local(` rewrite doesn't turn this into infinite recursion.
@@ -4357,7 +4517,7 @@ index 1c4a69a3..752bf15d 100644
      let id = unsafe { ACTIVE_PLAYER_ID };
      raw(WithActivePlayer { id, inner: fut });
  }
-@@ -5125,7 +5283,10 @@ pub async fn player_call_script_handler_raw_args(
+@@ -5125,7 +5309,10 @@ pub async fn player_call_script_handler_raw_args(
      // On each BACKWARD jump (a loop iteration) we check elapsed time and, past a
      // frame's worth, yield a real macrotask so queued input events fire, then
      // resume. Time-budgeted so ordinary fast compute loops are unaffected.
@@ -4369,7 +4529,7 @@ index 1c4a69a3..752bf15d 100644
      // Count backward jumps to distinguish a TIGHT busy-wait (thousands of
      // iterations/ms — `repeat while keyPressed`) from a heavy COMPUTE loop (a
      // few iterations, each doing real work — the game's `drawmap`/water
-@@ -5194,7 +5355,9 @@ pub async fn player_call_script_handler_raw_args(
+@@ -5194,7 +5381,9 @@ pub async fn player_call_script_handler_raw_args(
                          if backjumps >= 4096 {
                              backjumps = 0;
                              let now = chrono::Utc::now().timestamp_millis();
@@ -4380,7 +4540,7 @@ index 1c4a69a3..752bf15d 100644
                                  last_yield_ms = now;
                                  let _ = timeout(
                                      Duration::from_millis(1),
-@@ -5500,7 +5663,9 @@ pub async fn player_call_script_handler_raw_args(
+@@ -5500,7 +5689,9 @@ pub async fn player_call_script_handler_raw_args(
                      if backjumps >= 4096 {
                          backjumps = 0;
                          let now = chrono::Utc::now().timestamp_millis();
@@ -4391,7 +4551,7 @@ index 1c4a69a3..752bf15d 100644
                              last_yield_ms = now;
                              let _ = timeout(
                                  Duration::from_millis(1),
-@@ -5757,7 +5922,7 @@ async fn run_movie_init_sequence() {
+@@ -5757,7 +5948,7 @@ async fn run_movie_init_sequence() {
      dispatch_system_event_to_timeouts(BuiltInSymbol::PrepareMovie, &vec![]).await;
  
      if let Err(err) = player_invoke_global_event(Symbol::builtin(BuiltInSymbol::PrepareMovie), &vec![]).await {
@@ -4400,7 +4560,7 @@ index 1c4a69a3..752bf15d 100644
          if err.code != ScriptErrorCode::Abort {
              reserve_player_mut(|player| player.on_script_error(&err));
          }
-@@ -6260,6 +6425,7 @@ async fn restart_current_movie() {
+@@ -6260,6 +6451,7 @@ async fn restart_current_movie() {
  
  // JS bridge name uses the `dirplayer_` prefix so this fork's globals don't
  // collide with stock Ruffle / other libraries on the same page.
@@ -4408,7 +4568,7 @@ index 1c4a69a3..752bf15d 100644
  #[wasm_bindgen]
  extern "C" {
      #[wasm_bindgen(js_name = "dirplayer_isFlashLoading", catch)]
-@@ -6288,6 +6454,35 @@ extern "C" {
+@@ -6288,6 +6480,35 @@ extern "C" {
      #[wasm_bindgen(js_name = "dirplayer_ruffleStop")]
      fn ruffle_stop(sprite_num: i32);
  }
@@ -4444,7 +4604,7 @@ index 1c4a69a3..752bf15d 100644
  /// Execute one complete frame cycle: run frame scripts, then advance to the next frame.
  /// Returns (is_playing, is_script_paused) so callers can check if the movie is still running.
  ///
-@@ -7423,6 +7618,9 @@ pub async fn run_frame_loop() {
+@@ -7423,6 +7644,9 @@ pub async fn run_frame_loop() {
              // 1-3 s) to set `preloaderTranslationSuccess`; without this the tight
              // loop starves that fetch's completion callback and the login links
              // (asfunction hyperlinks in the translated IDS strings) never load.
@@ -4454,7 +4614,7 @@ index 1c4a69a3..752bf15d 100644
              let read_window_count = |key: &str| -> f64 {
                  web_sys::window()
                      .and_then(|w| {
-@@ -7431,6 +7629,8 @@ pub async fn run_frame_loop() {
+@@ -7431,6 +7655,8 @@ pub async fn run_frame_loop() {
                      .and_then(|v| v.as_f64())
                      .unwrap_or(0.0)
              };
@@ -4464,7 +4624,7 @@ index 1c4a69a3..752bf15d 100644
              // Offscreen Ruffle instances self-tick via requestAnimationFrame; a
              // tight high-tempo Director loop (DGS puppetTempo(999) guest-gate
 diff --git a/vm-rust/src/player/movie.rs b/vm-rust/src/player/movie.rs
-index fd461636..ec219dd8 100644
+index fd461636..35392656 100644
 --- a/vm-rust/src/player/movie.rs
 +++ b/vm-rust/src/player/movie.rs
 @@ -47,6 +47,10 @@ pub struct Movie {
@@ -4478,7 +4638,28 @@ index fd461636..ec219dd8 100644
      pub allow_custom_caching: bool,
      /// `_movie.scriptExecutionStyle` — 9 (Director 8/9 semantics) or 10 (D10+).
      /// `None` = never written, so the getter reports the movie's own default.
-@@ -133,6 +137,7 @@ impl Movie {
+@@ -101,6 +105,20 @@ pub struct Movie {
+ }
+ 
+ impl Movie {
++    /// PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042): the movie's default palette when it is one of the
++    /// movie's own palette members (the config's, ScummVM Cast::loadConfig). A built-in default is
++    /// not returned: DirPlayer picks the system palette from the movie's platform, and that stays.
++    pub fn default_cast_palette(&self) -> Option<crate::player::bitmap::bitmap::PaletteRef> {
++        let config = &self.file.as_ref()?.config;
++        if config.default_palette_member <= 0 {
++            return None;
++        }
++        Some(crate::player::bitmap::bitmap::PaletteRef::Member(CastMemberRef {
++            cast_lib: config.default_palette_castlib.max(0) as i32,
++            cast_member: config.default_palette_member as i32,
++        }))
++    }
++
+     /// Construct an empty movie with default state (no cast/score loaded).
+     /// Used for the player's primary movie and for nested linked-movie
+     /// (`#movie`) playback, which builds a second Movie from the linked .dcr
+@@ -133,6 +151,7 @@ impl Movie {
              timeout_mouse: true,
              timeout_keydown: true,
              timeout_last_reset_ms: 0.0,
@@ -4486,7 +4667,7 @@ index fd461636..ec219dd8 100644
              allow_custom_caching: false,
              script_execution_style: None,
              trace_script: false,
-@@ -481,6 +486,11 @@ impl Movie {
+@@ -481,6 +500,11 @@ impl Movie {
              // emulates Windows Shockwave playback, so report 256 — movies branch their
              // path separators and platform paths on this.
              BuiltInSymbol::MachineType => Ok(Datum::Int(256)),
@@ -4498,7 +4679,7 @@ index fd461636..ec219dd8 100644
              _ => Err(ScriptError::new(format!("Cannot get movie prop {prop}")))
          }
      }
-@@ -666,6 +676,21 @@ impl Movie {
+@@ -666,6 +690,21 @@ impl Movie {
                  // 3D renderer preference / sound settings — accept silently in WASM
                  Ok(())
              },
@@ -5265,10 +5446,10 @@ index 00000000..22e0aa60
 +}
 diff --git a/vm-rust/src/player/native_audio.rs b/vm-rust/src/player/native_audio.rs
 new file mode 100644
-index 00000000..fbf31838
+index 00000000..3d5b4c05
 --- /dev/null
 +++ b/vm-rust/src/player/native_audio.rs
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,319 @@
 +//! PS5_RUFFLE_DIRPLAYER_NATIVE — sound without a browser.
 +//!
 +//! On the web every sound channel plays through Web Audio (an `AudioContext`, buffer sources,
@@ -5436,14 +5617,38 @@ index 00000000..fbf31838
 +
 +type Decoded = (Arc<Vec<f32>>, u32, u16);
 +
++/// The samples an MP3 decoder gives before the first real one (576 of the IMDCT's overlap and
++/// 481 of the synthesis filterbank), which Director's own decoder leaves out. Upstream
++/// DirPlayer's b3ac033 (fix/mp3-looping-gap) skips the same number on the web.
++pub const MP3_DECODER_DELAY: usize = 1057;
++
++/// 1.000.042: an MP3 member's samples as Director plays them: the decoder's warm-up skipped and
++/// the end cut, so that exactly `expected` frames (the sound header's sample count) remain. A
++/// looping sound otherwise replayed that warm-up (about 24 ms at 44.1 kHz) at every turn, an
++/// audible gap in looped music. Only when the decode is longer than `expected` by at most a few
++/// MP3 frames (`expected` in other units, or an unusual stream, plays as decoded, in full).
++pub fn trim_to_director(samples: &Arc<Vec<f32>>, channels: u16, expected: u32) -> Arc<Vec<f32>> {
++    let ch = channels.max(1) as usize;
++    let total = samples.len() / ch;
++    let expected = expected as usize;
++    const SLACK: usize = 4 * 1152; // the warm-up and the last frame's padding, with room to spare
++    if expected == 0 || total <= expected || total - expected > MP3_DECODER_DELAY + SLACK {
++        return samples.clone();
++    }
++    let skip = MP3_DECODER_DELAY.min(total - expected);
++    Arc::new(samples[skip * ch..(skip + expected) * ch].to_vec())
++}
++
 +/// [`decode_mp3`], remembering the last few results: a game plays the same punch or jingle many
 +/// times, and decoding it again each time would cost a frame's worth of CPU for longer sounds.
-+pub fn decode_mp3_cached(bytes: &[u8]) -> Option<Decoded> {
++/// 1.000.042: `expected` is the member's sample count, for [`trim_to_director`] (0: as decoded);
++/// what is remembered is the trimmed result.
++pub fn decode_mp3_cached(bytes: &[u8], expected: u32) -> Option<Decoded> {
 +    const KEEP: usize = 64;
 +    static CACHE: Mutex<Vec<(u64, usize, Decoded)>> = Mutex::new(Vec::new());
-+    // FNV-1a over the bytes: cheap next to decoding them.
++    // FNV-1a over the bytes (and the count asked for): cheap next to decoding them.
 +    let mut h: u64 = 0xcbf29ce484222325;
-+    for b in bytes {
++    for b in bytes.iter().chain(expected.to_le_bytes().iter()) {
 +        h = (h ^ *b as u64).wrapping_mul(0x100000001b3);
 +    }
 +    if let Ok(cache) = CACHE.lock() {
@@ -5452,7 +5657,7 @@ index 00000000..fbf31838
 +        }
 +    }
 +    let (samples, rate, channels) = decode_mp3(bytes)?;
-+    let decoded: Decoded = (Arc::new(samples), rate, channels);
++    let decoded: Decoded = (trim_to_director(&Arc::new(samples), channels, expected), rate, channels);
 +    if let Ok(mut cache) = CACHE.lock() {
 +        if cache.len() >= KEEP {
 +            cache.remove(0);
@@ -5509,6 +5714,36 @@ index 00000000..fbf31838
 +#[cfg(test)]
 +mod tests {
 +    use super::*;
++
++    fn ramp(frames: usize, ch: usize) -> Arc<Vec<f32>> {
++        Arc::new((0..frames * ch).map(|i| (i / ch) as f32 + (i % ch) as f32 * 0.5).collect())
++    }
++
++    #[test]
++    fn the_warm_up_is_skipped_and_the_end_cut_to_the_count() {
++        let s = ramp(10_000 + MP3_DECODER_DELAY + 300, 2);
++        let t = trim_to_director(&s, 2, 10_000);
++        assert_eq!(t.len(), 10_000 * 2);
++        assert_eq!(t[0], MP3_DECODER_DELAY as f32, "starts after the warm-up");
++        assert_eq!(t[1], MP3_DECODER_DELAY as f32 + 0.5, "channels stay paired");
++        assert_eq!(*t.last().unwrap(), (MP3_DECODER_DELAY + 9_999) as f32 + 0.5);
++    }
++
++    #[test]
++    fn a_short_excess_is_all_skipped_from_the_start() {
++        let t = trim_to_director(&ramp(1_500, 1), 1, 1_000);
++        assert_eq!((t.len(), t[0]), (1_000, 500.0));
++    }
++
++    #[test]
++    fn nothing_is_cut_when_the_count_does_not_fit() {
++        let s = ramp(2_000, 1);
++        assert_eq!(trim_to_director(&s, 1, 0).len(), 2_000, "no count");
++        assert_eq!(trim_to_director(&s, 1, 2_000).len(), 2_000, "already the count");
++        assert_eq!(trim_to_director(&s, 1, 3_000).len(), 2_000, "shorter than the count");
++        let long = ramp(100_000, 1);
++        assert_eq!(trim_to_director(&long, 1, 20_000).len(), 100_000, "a count in other units");
++    }
 +
 +    #[test]
 +    fn a_voice_plays_to_its_end_and_loops_when_asked() {
@@ -6756,7 +6991,7 @@ index e684a937..efa2c22f 100644
          std::future::pending::<()>(),
      )
 diff --git a/vm-rust/src/player/score.rs b/vm-rust/src/player/score.rs
-index 2499fe7e..d359e778 100644
+index 2499fe7e..5d295a95 100644
 --- a/vm-rust/src/player/score.rs
 +++ b/vm-rust/src/player/score.rs
 @@ -41,6 +41,7 @@ use super::{
@@ -6819,7 +7054,59 @@ index 2499fe7e..d359e778 100644
                          "Unexpected color flag: {}",
                          data.color_flag
                      )));
-@@ -4390,6 +4400,16 @@ fn resolve_sprite_member_assignment(
+@@ -3748,26 +3758,41 @@ impl Score {
+     }
+ 
+     pub fn get_frame_palette(&self, frame: u32) -> PaletteRef {
++        self.get_frame_palette_where(frame, |_| true)
++            .unwrap_or_else(|| PaletteRef::BuiltIn(get_system_default_palette()))
++    }
++
++    /// PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042): the palette the score's palette channel holds at
++    /// `frame`: its last entry before the frame that names a palette `exists` accepts, carried
++    /// forward. As ScummVM's Score::setLastPalette: an entry whose member is 0 (Director 5+ writes
++    /// (castLib, 0)) is no change, and so is one naming a palette that is not there (Director
++    /// lets a score keep the number of a palette long erased); a built-in palette (member < 0) is
++    /// one. Before, a member-0 entry switched the movie to the system palette, and an entry for a
++    /// missing palette made every colour fall through to the bitmap's own. None: the score sets
++    /// none, and the movie's default palette applies (DirPlayer::current_movie_palette).
++    pub fn get_frame_palette_where(
++        &self,
++        frame: u32,
++        exists: impl Fn(&PaletteRef) -> bool,
++    ) -> Option<PaletteRef> {
+         self.palette_channel_data
+             .iter()
+             .rev()
+-            .find(|(frame_idx, _, _)| *frame_idx < frame)
+-            .map(|(_, cast_lib, member)| {
++            .filter(|(frame_idx, _, _)| *frame_idx < frame)
++            .filter_map(|(_, cast_lib, member)| {
+                 if *member < 0 {
+-                    // Negative member = built-in palette
+-                    PaletteRef::from(*member, *cast_lib, 0)
++                    <crate::player::bitmap::bitmap::BuiltInPalette as num::FromPrimitive>::from_i16(*member)
++                        .map(PaletteRef::BuiltIn)
+                 } else if *member > 0 {
+-                    // Positive member = cast member palette
+-                    PaletteRef::Member(CastMemberRef {
++                    Some(PaletteRef::Member(CastMemberRef {
+                         cast_lib: *cast_lib as i32,
+                         cast_member: *member as i32,
+-                    })
++                    }))
+                 } else {
+-                    // member == 0: use system default
+-                    PaletteRef::BuiltIn(get_system_default_palette())
++                    None
+                 }
+             })
+-            .unwrap_or_else(|| PaletteRef::BuiltIn(get_system_default_palette()))
++            .find(|palette| exists(palette))
+     }
+ 
+     /// The transition cast member applied when the playhead ENTERS `frame`, if the
+@@ -4390,6 +4415,16 @@ fn resolve_sprite_member_assignment(
                      let (l, t, r, b) = flash.effective_rect();
                      Some(((r - l) as i32, (b - t) as i32))
                  }
@@ -6836,6 +7123,54 @@ index 2499fe7e..d359e778 100644
                  _ => None,
              };
              let is_film_loop = matches!(&m.member_type, CastMemberType::FilmLoop(_));
+@@ -7279,3 +7314,47 @@ mod rect_tests {
+         assert_eq!(normalise_rect([0, 0, 0, 0]), [0, 0, 0, 0]);
+     }
+ }
++
++#[cfg(test)]
++mod palette_channel_tests {
++    // PS5_RUFFLE_DIRPLAYER_NATIVE (1.000.042): which palette the score's palette channel holds.
++    use super::Score;
++    use crate::player::bitmap::bitmap::{BuiltInPalette, PaletteRef};
++    use crate::player::cast_lib::CastMemberRef;
++
++    fn member(n: i32) -> PaletteRef {
++        PaletteRef::Member(CastMemberRef { cast_lib: 1, cast_member: n })
++    }
++
++    fn score(entries: &[(u32, i16, i16)]) -> Score {
++        let mut score = Score::empty();
++        score.palette_channel_data = entries.to_vec();
++        score
++    }
++
++    #[test]
++    fn a_palette_carries_forward_over_entries_that_change_nothing() {
++        // frame index 0: member 5; 3: (1, 0), which Director 5+ writes for "no change";
++        // 5: member 99, a palette the cast does not have; 7: the built-in Grayscale
++        let s = score(&[(0, 1, 5), (3, 1, 0), (5, 1, 99), (7, -1, -3)]);
++        let exists = |p: &PaletteRef| *p != member(99);
++        assert_eq!(s.get_frame_palette_where(0, exists), None, "nothing before the first entry");
++        assert_eq!(s.get_frame_palette_where(1, exists), Some(member(5)));
++        assert_eq!(s.get_frame_palette_where(4, exists), Some(member(5)), "member 0 is no change");
++        assert_eq!(s.get_frame_palette_where(6, exists), Some(member(5)), "a missing palette is no change");
++        assert_eq!(s.get_frame_palette_where(8, exists), Some(PaletteRef::BuiltIn(BuiltInPalette::GrayScale)), "a built-in palette is one");
++    }
++
++    #[test]
++    fn an_unknown_built_in_number_is_no_change() {
++        let s = score(&[(0, 1, 5), (2, -1, -77)]);
++        assert_eq!(s.get_frame_palette_where(3, |_| true), Some(member(5)));
++    }
++
++    #[test]
++    fn with_no_entry_the_old_call_still_gives_the_system_palette() {
++        let s = score(&[(4, 1, 0)]);
++        assert_eq!(s.get_frame_palette_where(9, |_| true), None);
++        assert!(matches!(s.get_frame_palette(9), PaletteRef::BuiltIn(_)));
++    }
++}
 diff --git a/vm-rust/src/player/symbols/builtin.rs b/vm-rust/src/player/symbols/builtin.rs
 index 731e9233..1823a0c5 100644
 --- a/vm-rust/src/player/symbols/builtin.rs
@@ -7221,7 +7556,7 @@ index cfef4746..a278110e 100644
      ok_int(1)
  }
 diff --git a/vm-rust/src/rendering.rs b/vm-rust/src/rendering.rs
-index 4b9d3758..9bfd2189 100644
+index 4b9d3758..991f322c 100644
 --- a/vm-rust/src/rendering.rs
 +++ b/vm-rust/src/rendering.rs
 @@ -5,7 +5,7 @@ use std::{
@@ -7289,6 +7624,15 @@ index 4b9d3758..9bfd2189 100644
              }
              CastMemberType::Shape(shape_member) => {
                  // Skip blank placeholders and zero-size shapes, but NOT a #line: a line
+@@ -1514,7 +1535,7 @@ fn render_filmloop_from_channel_data(
+                     ((255.0 - data.blend as f32) * 100.0 / 255.0) as i32
+                 };
+ 
+-                let frame_palette = player.movie.score.get_frame_palette(player.movie.current_frame);
++                let frame_palette = player.current_movie_palette(); // 1.000.042: the movie's palette, as the stage colour's
+                 bitmap.draw_shape_with_sprite(&temp_sprite, &shape_member.shape_info, sprite_rect, &palettes, &frame_palette);
+             }
+             CastMemberType::VectorShape(vector_member) => {
 @@ -1812,6 +1833,37 @@ fn render_filmloop_from_channel_data(
  
  /// Parent sprite properties for film loop rendering.
@@ -7424,6 +7768,15 @@ index 4b9d3758..9bfd2189 100644
          match &member.member_type {
              CastMemberType::Bitmap(bitmap_member) => {
                  let sprite =
+@@ -2224,7 +2352,7 @@ pub fn render_score_to_bitmap_with_offset(
+                     }
+                 }
+ 
+-                let frame_palette = player.movie.score.get_frame_palette(player.movie.current_frame);
++                let frame_palette = player.current_movie_palette(); // 1.000.042: the movie's palette, as the stage colour's
+                 debug!(
+                     "  SHAPE RENDER: channel {} member {:?} type {:?} size {}x{} color {:?} bg {:?} ink {} blend {} filled={} lineThick={}",
+                     channel_num, sprite.member, shape_member.shape_info.shape_type,
 @@ -3049,8 +3177,10 @@ pub fn render_score_to_bitmap_with_offset(
                      rotation,
                      skew,
@@ -12434,7 +12787,7 @@ index 24cac205..2bea8e19 100644
  use super::context::WebGL2Context;
  
 diff --git a/vm-rust/src/rendering_gpu/webgl2/mod.rs b/vm-rust/src/rendering_gpu/webgl2/mod.rs
-index 6ae8c20e..9f0f1b35 100644
+index 6ae8c20e..cf4edadb 100644
 --- a/vm-rust/src/rendering_gpu/webgl2/mod.rs
 +++ b/vm-rust/src/rendering_gpu/webgl2/mod.rs
 @@ -10,6 +10,25 @@ pub mod context;
@@ -12463,6 +12816,15 @@ index 6ae8c20e..9f0f1b35 100644
  pub mod xtra_scene;
  mod shaders;
  mod texture_cache;
+@@ -2264,7 +2283,7 @@ impl WebGL2Renderer {
+                     }
+ 
+                     let palettes = player.movie.cast_manager.palettes();
+-                    let frame_palette = player.movie.score.get_frame_palette(player.movie.current_frame);
++                    let frame_palette = player.current_movie_palette(); // 1.000.042
+                     let fg_rgb = resolve_color_ref(
+                         &palettes,
+                         &fg_color,
 @@ -6299,7 +6318,7 @@ impl WebGL2Renderer {
          // Validate data size
          let expected_size = (width * height * 4) as usize;

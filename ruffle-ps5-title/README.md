@@ -276,6 +276,25 @@ game data (`http://host/path` → `content/host/path`, `set_web_root`); nothing 
 stage as PNGs — for checking a game before it goes on the console (`DCR_PROBE_LAUNCH`,
 `DCR_PROBE_ADDRESS` and `DCR_PROBE_WEBROOT` start it as a Flashpoint game).
 
+1.000.042, in the patch, two fixes from DirPlayer's own unmerged branches, ported. **A movie's own
+palette.** A colour given as a palette index (the stage colour, a shape's colours, a field's
+fore and back colours) is an index into the palette the movie is in, as Director and ScummVM
+resolve it: the last palette the score's palette channel set, carried forward; an entry with
+member 0 (Director 5 and later write (castLib, 0)) or naming a palette that is not there changes
+nothing; when the score sets none, the movie's default palette from its config if it is one of
+its own palette members (South Park "Ask Chef": its kitchen's stage colour 47 is blue in
+counter.pict, olive in the system palette), else the system palette as before. A built-in
+default palette is still taken from the movie's platform, as before. The upstream fix
+(`fix/active-palette-resolution`, fc9cccc) also took a built-in palette in the score for "no
+change"; ScummVM does not, nor does this. **MP3 sounds that loop without a gap.** An MP3 member
+(Shockwave Audio and MP3 sounds) is played as Director plays it: the decoder's warm-up (1,057
+samples, about 24 ms at 44.1 kHz) skipped and the end cut to the member's own sample count, so a
+looping sound no longer replays the warm-up at every turn (upstream b3ac033, for the web; here in
+`native_audio.rs`). It trims only when the decode is longer than the count by at most a few MP3
+frames: a count that does not fit plays the sound as decoded, in full. Checked on a PC:
+DirPlayer's own tests (167, 10 of them new; 166 pass, and one is ignored as before) and
+`dcr-probe --blit-selftest`; not yet against a game.
+
 ### Flash cast members (1.000.036)
 
 A Director movie can hold Flash movies as cast members, and Lingo works them through Director's

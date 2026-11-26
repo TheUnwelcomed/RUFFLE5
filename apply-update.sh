@@ -1,23 +1,21 @@
 #!/usr/bin/env bash
-# apply-update.sh — put Ruffle5 1.000.041 (nothing of the build machine in what is shipped: the
-# compilers' folder paths are taken out of the title and the web helper, archives carry no owner's
-# names, reports say ~ for the home folder; tools/repo-audit.sh, which lists what this server holds
-# that the repository does not; with 1.000.040's way out — Circle held closes the title without
-# the system's error — and 1.000.039's web games, and everything before them: branch shockwave)
-# into the ruffle-ps5-title folder you already build from. No root needed. It changes source files
-# only: build/, target/, vendor/ (the patched wgpu, DirPlayer and Ruffle: their patches did not
-# change, so they are not re-patched and do not compile again) and Cargo.lock are left where they
-# are, so nothing already fetched or set up is lost. The files it replaces are saved first in a
-# .tar.gz next to that folder (written without the owner's names). It works on a folder at
-# 1.000.038, .039 or .040 alike. In the repository this file is beside ruffle-ps5-title/, as in
-# the update zips: a copy of the repository is an update package.
+# apply-update.sh — put Ruffle5 1.000.042 (two DirPlayer fixes in its patch: a movie's own palette
+# for its colours, and MP3 sounds that loop without a gap; with 1.000.041's build that names no
+# build machine, 1.000.040's way out — Circle held closes the title without the system's error —
+# and 1.000.039's web games, and everything before them: branch shockwave) into the
+# ruffle-ps5-title folder you already build from. No root needed. It changes source files only:
+# build/, target/, vendor/ and Cargo.lock are left where they are, so nothing already fetched or
+# set up is lost. The files it replaces are saved first in a .tar.gz next to that folder (written
+# without the owner's names). It works on a folder at 1.000.038 or later. In the repository this
+# file is beside ruffle-ps5-title/, as in the update zips: a copy of the repository is an update
+# package.
 #
-# The title's own code is 1.000.040's; only its version changed, so that a build from here on
-# can be told from one before it. On a folder that has built 1.000.040 the next build compiles
-# this one crate again (2 min 28 s in the 1.000.040 build's log), then links, takes the paths
-# out, converts and signs.
+# DirPlayer's patch (tools/dirplayer-native.patch) changed in 1.000.042, so vendor/dirplayer is
+# patched again (step 5 below, or the build) and DirPlayer compiles again: longer than a build of
+# the title's crate alone (1.000.038's, which also compiled DirPlayer and Ruffle's changed crates,
+# took 8 min 24 s). wgpu's and Ruffle's patches did not change.
 #
-# Only files that differ are written, and each gets the time of now (1.000.041). cargo decides
+# Only files that differ are written, and each gets the time of now (since 1.000.041). cargo decides
 # what to compile again by comparing a source file's time with the time it last compiled, and
 # until now the files kept the times they had in the package: a file made while the server's
 # last build was already running was older than that build, and cargo would have taken the old
@@ -79,7 +77,7 @@ fi
 
 # --- 2. save what gets replaced ---------------------------------------------------------------------
 STAMP="$(date +%Y%m%d-%H%M%S)"
-BACKUP="$(dirname "$DEST")/ruffle-ps5-title-before-1.000.041-$STAMP.tar.gz"
+BACKUP="$(dirname "$DEST")/ruffle-ps5-title-before-1.000.042-$STAMP.tar.gz"
 tar --owner=0 --group=0 --numeric-owner -C "$(dirname "$DEST")" -czf "$BACKUP" \
     --exclude="$(basename "$DEST")/build" --exclude="$(basename "$DEST")/target" \
     --exclude="$(basename "$DEST")/vendor" "$(basename "$DEST")"
@@ -97,12 +95,17 @@ while IFS= read -r -d '' f; do
 done < <(find "$NEW" -type f -print0)
 echo "   $written file(s) written, $same already the same (left as they are, times too)"
 chmod +x "$DEST"/*.sh "$DEST"/tools/*.sh 2>/dev/null || true
-# a file of an older package that 1.000.041 does not have is not removed: nothing was taken out
+# a file of an older package that 1.000.042 does not have is not removed: nothing was taken out
 
 # --- 4. check -----------------------------------------------------------------------------------------
 fail=0
 check() { if grep -q -- "$2" "$DEST/$1"; then echo "   ✓ $1: $3"; else echo "   ✗ $1: $3 missing"; fail=1; fi; }
-check src/lib.rs 'APP_VERSION: &str = "1.000.041"' "Ruffle5 1.000.041 (1.000.040's code; the version is what changed)"
+check src/lib.rs 'APP_VERSION: &str = "1.000.042"' "Ruffle5 1.000.042"
+check tools/dirplayer-native.patch 'pub fn get_frame_palette_where(' "DirPlayer patch: score palette entries that change nothing are skipped (ScummVM's rule)"
+check tools/dirplayer-native.patch 'pub fn default_cast_palette(' "DirPlayer patch: the movie's own default palette (South Park Ask Chef's blue kitchen)"
+check tools/dirplayer-native.patch 'default_palette_member = if member <= 0' "DirPlayer patch: the default palette read from the movie's config"
+check tools/dirplayer-native.patch 'pub const MP3_DECODER_DELAY: usize = 1057;' "DirPlayer patch: an MP3 member's decoder warm-up skipped (no gap in a loop)"
+check tools/dirplayer-native.patch 'decode_mp3_cached(mp3, sound_member.info.sample_count)' "DirPlayer patch: an MP3 member cut to its own sample count"
 check tools/ruffle5-status.sh 'R5_STATUS_RAW' "status script: says ~ for the home folder"
 check build-title.sh 'PS5_RUFFLE_TITLE_BUILD_V12' "build script V12 (this machine's folder paths taken out of what is shipped)"
 check build-title.sh 'scrub_paths "$BUILD/llvm-pie.elf"' "build: the linked title gone over before it is converted and signed"
@@ -324,9 +327,10 @@ if [[ -f "$DEST/tools/ruffle5-status.sh" ]]; then
 fi
 
 # --- 5. DirPlayer and Ruffle: a look, so a network or patch problem shows before the build -----------
-# Their patches are the ones of 1.000.038: on a folder that built 1.000.038 or later both lines below come at
-# once and nothing is touched (their crates do not compile again). On an older folder they are
-# fetched or re-patched here, as the build would.
+# 1.000.042: DirPlayer's patch changed, so its line below patches vendor/dirplayer again (a few
+# seconds; DirPlayer then compiles again in the build). Ruffle's is the one of 1.000.038: its line
+# comes at once and nothing is touched. On an older folder they are fetched or re-patched here,
+# as the build would.
 if [[ "${R5_APPLY_NO_FETCH:-0}" == 1 ]]; then
     echo "==> R5_APPLY_NO_FETCH=1: DirPlayer and Ruffle not looked at"
 else
@@ -342,14 +346,14 @@ cat <<EOF
 
   cd $(brief "$DEST")
   ./build-title.sh --ruffle --bg       # runs in the background, reads ~/.ruffle-radv-env itself
-  ~/ruffle5-status.sh                  # where it is (until it says "built: 1.000.041")
+  ~/ruffle5-status.sh                  # where it is (until it says "built: 1.000.042")
 
 Nothing is built until you run that. New in the build log, within its first seconds:
    ==> the web helper (web/r5web.c: the hand-off to the web engine and back)
    ✓ <size> bytes r5web.elf (imports: ...)
 If that step stops the build, send me build/r5web-build.log; R5WEB_SKIP=1 ./build-title.sh --ruffle --bg
-builds Ruffle5 without the helper meanwhile. Then only this crate (and net/, if this folder was
-at 1.000.038) compiles: minutes, not the whole tree. New near the end of the log (1.000.041):
+builds Ruffle5 without the helper meanwhile. Then DirPlayer (its patch changed in 1.000.042) and
+this crate compile, not the whole tree. Near the end of the log (since 1.000.041):
    ==> this machine's folder paths out of the linked title (tools/scrub-paths.py; ...)
    ✓ llvm-pie.elf: N place(s) that named this machine's folders now read /builder____ ...
    ✓ eboot.elf: this machine's folder paths are not in it

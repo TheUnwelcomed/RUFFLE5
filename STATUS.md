@@ -10,7 +10,8 @@ Each line says how it is known: **on the console**, **built on the server**, or 
 |---|---|
 | 1.000.038 | the last version run on the console |
 | 1.000.040 | **built on the server** (20 November): compiled, linked, converted and signed; 413 imports, each one exported by the title's libraries; `eboot.bin` 67 MB; the web helper `r5web.elf` (145 KB) built in full, with the process list it logs on its first runs. Not run on the console |
-| 1.000.041 | in this branch: 1.000.040's code; the build takes the build machine's folder paths out of what is shipped. Not built on the server yet |
+| 1.000.041 | 1.000.040's code; the build takes the build machine's folder paths out of what is shipped. Not built on the server |
+| 1.000.042 | in this branch: two DirPlayer fixes (below). Not built on the server yet |
 
 Away from the server: since 20 November the whole title, with Ruffle and DirPlayer, compiles on a
 PC from the crates in `Cargo.lock`, and its 91 tests pass there (a PC's target, not the console's).
@@ -42,12 +43,14 @@ How it is built: DirPlayer, a Director player in Rust, compiled into the title, 
 |---|---|---|
 | Shockwave 3D is slow | on the console | the 3D is drawn on the CPU (`softgl`); the GPU is not used for it. The web engine's JavaScript JIT does not apply: DirPlayer is native Rust, not JavaScript |
 | Paul Blart: Mall Cop does not load its first level properly | on the console | not looked into yet: needs `/data/ruffle5/ruffle.log` from such a run |
-| DirPlayer's unmerged fixes | on GitHub (26 November) | DirPlayer's `main` has nothing that Ruffle5's pin (b9b9466) lacks, but two side branches do. `RasmusKD-engine-fixes` has 21 fixes from 5–6 September: sound fades and channel stops, compressed sound members never played as raw PCM, input queued while a frame handler busy-waits, the stage redraw held until `exitFrame`, animated GIF cast members, scaled-down bitmaps sampled as Director samples them, the Lighten ink on true-colour bitmaps, a film loop's behaviours read from its own score, 32-bit crops keeping alpha, one-pixel line shapes, inverted sprite rects. One of them (mouseEnter/mouseLeave to the front-most sprite) is already in Ruffle5's patch since 1.000.034. `v31-fixes` has 2 more (`delete_chunk`, `copy_pixels_quad`). None has been brought into the patch yet |
+| DirPlayer's other branches | on GitHub, 26 November | every branch checked against Ruffle5's pin (b9b9466). DirPlayer's `main` has nothing the pin lacks. `RasmusKD-engine-fixes` (21 fixes) is in the pin already, rebased into `main` under other commit names (found by applying each). So are `v31-fixes`' 2, in fuller forms. Of the rest, two fixes for playing were missing and are in 1.000.042's patch: a movie's own palette for its colours, and MP3 sounds that loop without a gap (README, "Shockwave"). Left out: a change to how frame-script behaviours get events (never merged upstream in seven months; it could deliver frame events twice), a `charPosToLoc` fix for code the pin has rewritten, and tooling (`feat/castpack`: decompiler and script export) |
 
 **Next**
 
 1. Paul Blart's `ruffle.log`, to see where the first level stops.
-2. Bring `RasmusKD-engine-fixes` into the patch, each fix checked in `dcr-probe` against the games above.
+2. 1.000.042 built, and a game with a looping MP3 soundtrack and one with a custom palette tried in
+   `dcr-probe` on the server (the server's `dcr-probe/` folder is older than the repository's:
+   1.000.042's update brings the new one).
 3. Shockwave 3D speed: measure where a frame's time goes on the console (the "Shockwave 3D" line
    `ruffle.log` writes every 5 s), then decide between a faster software path and drawing the
    3D on the GPU through the RADV driver the title already has.
