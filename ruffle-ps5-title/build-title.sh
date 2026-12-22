@@ -1,6 +1,27 @@
 #!/usr/bin/env bash
-# PS5_RUFFLE_TITLE_BUILD_V5 — build the Ruffle PS5 title: a PPSA folder for /data/homebrew, a tile
+# PS5_RUFFLE_TITLE_BUILD_V12 — build the Ruffle PS5 title: a PPSA folder for /data/homebrew, a tile
 # under Games. Phase 3a by default (wgpu on the static RADV clears the display); 3b with --ruffle.
+# V8 (1.000.025): the first line of the log names the version and when the build started, so
+# tools/ruffle5-status.sh can tell a log of this build from the last one's.
+# V9 (1.000.028): --bg starts the build in the background itself (log in ~/ruffle5-build.log);
+# one build per folder at a time (a second one is refused before it touches anything — two at once
+# overwrote each other's objects and log, 2026-10-24); ~/.ruffle-radv-env is read when it was not
+# sourced.
+# V10 (1.000.029): name lookups are the console's own resolver. PS5_Vulkan's link recipe binds
+# getaddrinfo / freeaddrinfo to the platform layer's ps5_getaddrinfo, which answers every lookup
+# EAI_FAIL ("Non-recoverable failure in name resolution": every Online source on the console,
+# 2026-10-25); those two bindings are taken out, so the kit's evo_dns.c (sceNetResolver*) answers,
+# and the link is checked for it. Its log lines go to ruffle.log (shell/main.c V7).
+# V11 (1.000.039): the web helper. web/r5web.c is built first (a payload of its own, not part of the
+# eboot: the SDK's ordinary payload link) and shipped as web/r5web.elf in the title's folder, where
+# src/web.rs finds it. R5WEB_SKIP=1 builds without it (web games then say the helper is missing).
+# V12 (1.000.041): nothing of the machine that builds in what is shipped. Compilers write each source
+# file's path into the program (Rust for the place a panic names, C for __FILE__), and on a build
+# server those paths start with the builder's home folder, which holds the account's name.
+# tools/scrub-paths.py overwrites them in the linked title and in the web helper with a neutral
+# text of the same length before they are converted and signed, and the converter's output is
+# looked at once more; the zip is written without the owner's ids (zip -X). R5_KEEP_PATHS=1 leaves
+# the paths in.
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
 # Three proven pieces, joined:
@@ -22,8 +43,12 @@
 #
 #   source ~/.ruffle-radv-env && ./build-title.sh           → build/app/PPSA99620/{eboot.bin,...}
 #   ./build-title.sh --ruffle     3b: Ruffle compiled in (--features ruffle): the Ruffle5 menu and player
+#   ./build-title.sh --ruffle --bg   the same in the background, its log in ~/ruffle5-build.log
+#                                    (~/ruffle5-status.sh shows where it is)
 #   ./build-title.sh --clean      remove build/ and target/ first
 #   JOBS=n                        parallel compile jobs (default 4: the build box is shared)
+#   R5WEB_SKIP=1                  leave the web helper out (if web/r5web.c does not build with your SDK)
+#   R5_KEEP_PATHS=1               leave this machine's folder paths in the programs (V12 takes them out)
 #   PS5_RUST_KIT=<path>           ps5-rust-title (default ../ps5-rust-title)
 #   PS5_RUST_M1=<path>            ruffle-ps5-m1 (default ../ruffle-ps5-m1)
 set -euo pipefail
@@ -34,9 +59,36 @@ ok()  { echo "   ✓ $*"; }
 die() { echo "error: $*" >&2; exit 1; }
 need() { [[ -e "$1" ]] || die "$2"; }
 
-RUFFLE=0; CLEAN=0
-for a in "$@"; do case "$a" in --ruffle) RUFFLE=1 ;; --clean) CLEAN=1 ;; -h|--help) sed -n '2,30p' "$0"; exit 0 ;; *) die "unknown option $a" ;; esac; done
+RUFFLE=0; CLEAN=0; BG=0; ARGS=()
+for a in "$@"; do case "$a" in --ruffle) RUFFLE=1; ARGS+=("$a") ;; --clean) CLEAN=1; ARGS+=("$a") ;; --bg) BG=1 ;; -h|--help) sed -n '2,53p' "$0"; exit 0 ;; *) die "unknown option $a" ;; esac; done
 JOBS="${JOBS:-4}"
+
+# One build of this folder at a time: a second one is refused before it changes anything.
+mkdir -p "$HERE/build"
+LOCK="$HERE/build/.build-lock"
+if command -v flock >/dev/null 2>&1; then
+    exec 9>"$LOCK"
+    if ! flock -n 9; then
+        pid="$(cat "$LOCK.pid" 2>/dev/null || true)"
+        pg="$( [[ -n "$pid" ]] && ps -o pgid= "$pid" 2>/dev/null | tr -d ' ' || true)"
+        die "a build of this folder is already running${pid:+ (PID $pid)}: wait for it (~/ruffle5-status.sh shows where it is)${pg:+, or stop it first with: kill -- -$pg}"
+    fi
+fi
+if [[ $BG == 1 ]]; then
+    # the background build takes the lock over: this one lets go of it first
+    exec 9>&-
+    nohup "$HERE/$(basename "$0")" "${ARGS[@]}" > "$HOME/ruffle5-build.log" 2>&1 &
+    echo "build started in the background (PID $!); its log: ~/ruffle5-build.log; where it is: ~/ruffle5-status.sh"
+    exit 0
+fi
+echo $$ > "$LOCK.pid"
+# The environment build-radv-server.sh wrote, when it was not sourced (its defaults are these too).
+if [[ -z "${PS5_VULKAN_DIR:-}" && -f "$HOME/.ruffle-radv-env" ]]; then
+    # shellcheck source=/dev/null
+    source "$HOME/.ruffle-radv-env"
+    echo "   (read ~/.ruffle-radv-env)"
+fi
+log "Ruffle5 $(sed -n 's/^pub const APP_VERSION: &str = "\(.*\)";/\1/p' src/lib.rs) — build started $(date '+%Y-%m-%d %H:%M')"
 NICE=(nice -n 19); command -v ionice >/dev/null 2>&1 && NICE+=(ionice -c 2 -n 7)
 
 # --- 1. environment -------------------------------------------------------------------------------
@@ -88,6 +140,66 @@ BUILD="$HERE/build"; APPDIR="$BUILD/app/$TITLE_ID"
 [[ $CLEAN == 1 ]] && rm -rf "$BUILD" "$HERE/target"
 rm -rf "$BUILD/obj" "$BUILD/stubs"; mkdir -p "$BUILD/obj" "$BUILD/stubs" "$BUILD/app"
 
+# --- 1a. this machine's folder paths out of what is shipped (V12) ------------------------------------
+# scrub_paths FILE...          overwrite them (tools/scrub-paths.py says how many places)
+# scrub_paths --check FILE...  only look
+# What is looked for: the home folder, as $HOME names it and as it resolves; and the folder this
+# project is in, when that is not under the home folder and has the account's name in it. The
+# account's and the host's names are counted afterwards (never printed). Never fatal: a title with
+# the paths in it works the same.
+scrub_paths() {
+    local mode=() args=() me host real proj
+    if [[ "${1:-}" == --check ]]; then mode=(--check); shift; fi
+    if [[ "${R5_KEEP_PATHS:-0}" == 1 ]]; then
+        [[ ${#mode[@]} == 0 ]] && echo "   ! R5_KEEP_PATHS=1: this machine's folder paths are left in ${*##*/}"
+        return 0
+    fi
+    if [[ ! -f "$HERE/tools/scrub-paths.py" ]]; then echo "   ! tools/scrub-paths.py is missing: this machine's folder paths stay in ${*##*/}"; return 0; fi
+    me="$(id -un 2>/dev/null || true)"; host="$(hostname 2>/dev/null || true)"
+    real="$(cd "${HOME:-/}" 2>/dev/null && pwd -P || true)"
+    [[ -n "${HOME:-}" ]] && args+=(--prefix "$HOME")
+    [[ -n "$real" && "$real" != "${HOME:-}" ]] && args+=(--prefix "$real")
+    proj="$(cd "$HERE/.." && pwd -P)"
+    if [[ -n "$me" && "$proj/" == */"$me"/* && "$proj/" != "${HOME:-/-}"/* && "$proj/" != "${real:-/-}"/* ]]; then args+=(--prefix "$proj"); fi
+    [[ ${#args[@]} == 0 ]] && return 0
+    [[ -n "$me" ]] && args+=(--name "$me")
+    [[ -n "$host" ]] && args+=(--name "$host" --name "${host%%.*}")
+    python3 "$HERE/tools/scrub-paths.py" "${mode[@]}" "${args[@]}" "$@" \
+        || echo "   ! (above) this machine's folder paths may still be in ${*##*/}: the title works the same; say so with a build you post"
+    return 0
+}
+
+# --- 1b. the web helper (V11) --------------------------------------------------------------------------
+# web/r5web.c -> build/web/r5web.elf: the payload Ruffle5 sends to the console's payload loader when
+# a web game is chosen (src/web.rs). Built before the long part, so a problem with it shows in the
+# first seconds. It is linked as the SDK's samples are (prospero-clang; libSceSystemService and
+# libSceUserService for opening a title); if the SDK's headers lack the process list, once more
+# without it (-DR5WEB_NO_PS: only a list in its log is lost).
+WEBDIR="$BUILD/web"; WEB_ELF="$WEBDIR/r5web.elf"; WEB_LOG="$BUILD/r5web-build.log"
+rm -rf "$WEBDIR"; mkdir -p "$WEBDIR"; : > "$WEB_LOG"
+if [[ "${R5WEB_SKIP:-0}" == 1 ]]; then
+    echo "   ! R5WEB_SKIP=1: the web helper is not built; web games will say that it is missing"
+else
+    log "the web helper (web/r5web.c: the hand-off to the web engine and back)"
+    need "$HERE/web/r5web.c" "web/r5web.c is missing (the 1.000.039 update puts it there)"
+    web_cc() { "$TCC" -O1 -Wall "$@" -o "$WEB_ELF" "$HERE/web/r5web.c" -lSceSystemService -lSceUserService; }
+    if web_cc >> "$WEB_LOG" 2>&1; then
+        :
+    elif echo "--- again, without the process list (-DR5WEB_NO_PS) ---" >> "$WEB_LOG"; web_cc -DR5WEB_NO_PS >> "$WEB_LOG" 2>&1; then
+        echo "   ! the web helper built only without the process list (-DR5WEB_NO_PS): it works the same; send me build/r5web-build.log"
+    else
+        tail -40 "$WEB_LOG" | sed 's/^/     /'
+        die "the web helper did not build — send me the lines above (build/r5web-build.log). To build Ruffle5 without it meanwhile: R5WEB_SKIP=1 ./build-title.sh --ruffle --bg"
+    fi
+    [[ -s "$WEB_ELF" && "$(head -c 4 "$WEB_ELF" | od -An -c | tr -d ' \n')" == '177ELF' ]] || die "build/web/r5web.elf is not an ELF file"
+    { "$NM" -u "$WEB_ELF" 2>/dev/null; "$NM" -D -u "$WEB_ELF" 2>/dev/null; } | grep -oE '\bsce[A-Za-z0-9_]+' | sort -u | tr '\n' ' ' > "$BUILD/r5web-imports.txt" || true
+    for sym in sceSystemServiceLaunchApp sceSystemServiceGetAppIdOfRunningBigApp sceUserServiceGetForegroundUser sceKernelSendNotificationRequest; do
+        grep -qw "$sym" "$BUILD/r5web-imports.txt" || echo "   ! $sym is not among r5web.elf's imports as llvm-nm lists them (it linked, so this may only be how they are listed): send me this line"
+    done
+    scrub_paths "$WEB_ELF"
+    ok "$(stat -c %s "$WEB_ELF") bytes r5web.elf (imports: $(cat "$BUILD/r5web-imports.txt"))"
+fi
+
 # --- 2. the Rust library -----------------------------------------------------------------------------
 # 2a. the toolchain, as milestone 1's build.sh prepares it: nightly + rust-src, and std's one-cast
 # patch for the FreeBSD-11 dirent (re-applied after every rustup update).
@@ -124,6 +236,12 @@ if ! grep -q PS5_RUFFLE_WGPU_HAL_PATCH_V1 "$HERE/vendor/wgpu/wgpu-hal/src/vulkan
 fi
 grep -q PS5_RUFFLE_WGPU_HAL_PATCH_V1 "$HERE/vendor/wgpu/wgpu-hal/src/vulkan/instance.rs" || die "the wgpu-hal patch is not in place"
 ok "wgpu-hal patched (PS5_RUFFLE_WGPU_HAL_PATCH_V1)"
+# 2b'. DirPlayer for Director / Shockwave games (src/shockwave.rs): its VM at a pinned commit plus
+# tools/dirplayer-native.patch. Cargo.toml names it as a path dependency, so it is fetched for 3a too.
+bash "$HERE/tools/fetch-dirplayer.sh" "$HERE/vendor/dirplayer" || die "DirPlayer could not be fetched or patched"
+# 2b''. 1.000.036: Ruffle's crates for the Director Flash patch (Cargo.toml [patch] points at
+# vendor/ruffle; it is named for 3a too).
+bash "$HERE/tools/fetch-ruffle.sh" "$HERE/vendor/ruffle" || die "Ruffle could not be put in vendor/ruffle or patched"
 
 # 2c. cargo: this crate to a staticlib. Same target and shim as milestone 1; std from source
 # (.cargo/config.toml). -Zgit=shallow-deps: the pinned Ruffle revision is fetched shallow, not with
@@ -153,7 +271,6 @@ log "compiling the shell and the native-app runtime"
 "$TCC" -std=gnu11 -O2 -Wall "${TFLAGS[@]}" -c "$HERE/shell/libc_fixes.c" -o "$BUILD/obj/libc_fixes.o"
 # USB keyboard + mouse (src/hid.rs) and the import lookup src/cpu.rs uses; imports libSceSysmodule only
 "$TCC" -std=gnu11 -O2 -Wall "${TFLAGS[@]}" -c "$HERE/shell/hid.c" -o "$BUILD/obj/hid.o"
-"$TCC" -std=gnu11 -O2 -Wall "${TFLAGS[@]}" -c "$KIT/shell/boot_log.c" -o "$BUILD/obj/boot_log.o"
 VKNATIVE="$VK/tooling/native"; [[ -f "$VKNATIVE/app_crt.cpp" ]] || VKNATIVE="$NATIVE"
 "$TCXX" -std=c++20 -O2 -fno-exceptions -fno-rtti "${TFLAGS[@]}" -c "$VKNATIVE/app_crt.cpp" -o "$BUILD/obj/app_crt.o"
 "$TCXX" -std=c++20 -O2 -fno-exceptions -fno-rtti "${TFLAGS[@]}" -c "$VKNATIVE/app_cpp_runtime.cpp" -o "$BUILD/obj/app_cpp_runtime.o"
@@ -165,7 +282,8 @@ VKNATIVE="$VK/tooling/native"; [[ -f "$VKNATIVE/app_crt.cpp" ]] || VKNATIVE="$NA
 # malloc_shim first as in the kit; with the platform's --wrap=malloc it is only the __real_ fallback
 RUNTIME_OBJS=("$BUILD/obj/malloc_shim.o" "$BUILD/obj/app_crt.o" "$BUILD/obj/app_cpp_runtime.o"
               "$BUILD/obj/libc_ext.o" "$BUILD/obj/evo_dns.o")
-OBJS=("$BUILD/obj/main.o" "$BUILD/obj/pad.o" "$BUILD/obj/hid.o" "$BUILD/obj/libc_fixes.o" "$BUILD/obj/boot_log.o")
+# (evo_dns.c's log, evo_boot_log, is shell/main.c's since V10: into ruffle.log, not the kit's boot.log)
+OBJS=("$BUILD/obj/main.o" "$BUILD/obj/pad.o" "$BUILD/obj/hid.o" "$BUILD/obj/libc_fixes.o")
 
 # --- 4. the RADV link recipe (PS5_Vulkan tools/radv-link.sh) ----------------------------------------
 export PS5_CLANG="$LLVM_BIN/clang"        # for Clang's builtins archive (__emutls_get_address)
@@ -180,6 +298,19 @@ fi
 # shellcheck source=/dev/null
 source "$VK/tools/radv-link.sh"
 radv_link_recipe "$VK" "$SDK" "$RADV_ARCHIVE" || die "radv_link_recipe failed (missing input above)"
+# V10: not the platform layer's name lookups. Its ps5_getaddrinfo answers EAI_FAIL whatever it is
+# asked (SDK fork platform/src/libc.c), and the recipe's --defsym bound getaddrinfo to it over the
+# console-resolver one evo_dns.o defines: every lookup the title made failed. The recipe's local map
+# keeps naming these two, so evo_dns.o's definitions stay local (never exported) as before.
+dns_bound=(); kept_flags=()
+for f in "${radv_link_flags[@]}"; do
+    case "$f" in
+        --defsym=getaddrinfo=*|--defsym=freeaddrinfo=*|--defsym=getnameinfo=*|--defsym=gai_strerror=*) dns_bound+=("$f") ;;
+        *) kept_flags+=("$f") ;;
+    esac
+done
+radv_link_flags=("${kept_flags[@]}")
+if [[ ${#dns_bound[@]} -gt 0 ]]; then ok "name lookups: the console's resolver (evo_dns.c), not the recipe's ${dns_bound[*]}"; fi
 PLATFORM="$SDK/target/lib/libps5platform.a"
 ok "RADV link: ${#radv_link_inputs[@]} inputs, ${#radv_link_flags[@]} flags (wraps + ps5_* bindings)"
 
@@ -190,10 +321,17 @@ for o in "${OBJS[@]}" "${RUNTIME_OBJS[@]}" "${RUST_LIBS[@]}" "$RADV_ARCHIVE" "$P
     "$NM" -u "$o" 2>/dev/null | grep -oE '\bsce[A-Za-z0-9_]+' || true
 done | sort -u > "$UNDEF"
 PRX_STUB_SOS=()
-for base in libSceVideodec2 libSceAudiodec libSceAgc libSceAgcDriver libSceCommonDialog libSceWebBrowserDialog; do
+# libSceKeyboard / libSceMouse (1.000.023, shell/hid.c V3): imported directly, as Ruffle-Flash-PS5
+# and ProsperoLight do; the SDK's own stub is used when it has one (it has libSceKeyboard, not
+# libSceMouse).
+for base in libSceVideodec2 libSceAudiodec libSceAgc libSceAgcDriver libSceCommonDialog libSceWebBrowserDialog \
+            libSceKeyboard libSceMouse; do
+    case "$base" in libSceKeyboard|libSceMouse) [[ -f "$STUBDIR/$base.so" ]] && continue ;; esac
     csrc="$BUILD/stubs/$base.c"; : > "$csrc"
     while read -r s; do
         case "$base" in
+            libSceKeyboard) [[ "$s" == sceKeyboard* ]] || continue ;;
+            libSceMouse)    [[ "$s" == sceMouse* ]] || continue ;;
             libSceAgcDriver) [[ "$s" == sceAgcDriver* ]] || continue ;;
             libSceAgc)       [[ "$s" == sceAgc* && "$s" != sceAgcDriver* ]] || continue ;;
             libSceVideodec2) [[ "$s" == sceVideodec2* ]] || continue ;;
@@ -277,6 +415,14 @@ PY
 "$TCC" -std=gnu11 -O1 -fPIC -w "${TFLAGS[@]}" -c "$BUILD/obj/import_check.c" -o "$BUILD/obj/import_check.o"
 link_app "$BUILD/obj/import_check.o" || { tail -30 "$LINK_LOG"; die "relink with the import check failed"; }
 ok "linked $(stat -c %s "$BUILD/llvm-pie.elf") bytes, $(wc -l < "$IMPORTS") imports"
+# V10: getaddrinfo is evo_dns.c's (it imports the console's resolver), not the platform's stand-in.
+SYMS="$("$NM" "$BUILD/llvm-pie.elf" 2>/dev/null || true)"
+gai_at="$(awk '$3=="getaddrinfo"{print $1; exit}' <<<"$SYMS")"
+p5_gai_at="$(awk '$3=="ps5_getaddrinfo"{print $1; exit}' <<<"$SYMS")"
+[[ -n "$gai_at" ]] || die "the image has no getaddrinfo"
+[[ "$gai_at" != "$p5_gai_at" ]] || die "getaddrinfo is the platform layer's ps5_getaddrinfo: every name lookup would fail"
+grep -qx sceNetResolverStartNtoa "$IMPORTS" || die "the image does not import sceNetResolverStartNtoa: the console resolver (evo_dns.c) is not linked"
+ok "getaddrinfo at 0x$gai_at is the console resolver's (imports sceNetResolverStartNtoa)"
 if "$READELF" -d "$BUILD/llvm-pie.elf" | grep NEEDED | grep -E 'libkernel_|PosixForWebKit'; then
     die "the app imports a kernel variant (above): it would die before main"
 fi
@@ -301,11 +447,14 @@ if [[ -x "$OBJDUMP" ]]; then
 fi
 
 # --- 7. convert, sign, assemble --------------------------------------------------------------------------
+log "this machine's folder paths out of the linked title (tools/scrub-paths.py; R5_KEEP_PATHS=1 leaves them)"
+scrub_paths "$BUILD/llvm-pie.elf"
 log "converting + signing"
 CONV_STUB_ARGS=(); for so in "${PRX_STUB_SOS[@]}"; do CONV_STUB_ARGS+=(--stub "$so"); done
 "$TOOL" link --in "$BUILD/llvm-pie.elf" --out "$BUILD/eboot.elf" \
     --stub-dir "$STUBDIR" "${CONV_STUB_ARGS[@]}" \
     --module-sdk "$MODULE_SDK" --companion-sdk "$COMPANION_SDK" --file-name eboot.elf
+scrub_paths --check "$BUILD/eboot.elf"     # what is signed next: looked at only, not changed
 rm -rf -- "$APPDIR"; mkdir -p "$APPDIR/sce_sys" "$APPDIR/sce_module"
 "$TOOL" self --sign --in "$BUILD/eboot.elf" --out "$APPDIR/eboot.bin" --magic "$FSELF_MAGIC"
 cp "$PARAM" "$APPDIR/sce_sys/param.json"
@@ -323,14 +472,20 @@ mkdir -p "$APPDIR/games"                          # where the menu looks (shell/
 cp "$HERE/games-README.txt" "$APPDIR/games/README.txt"
 grep -q "\"titleId\": \"$TITLE_ID\"" "$PARAM" || die "param.json titleId is not $TITLE_ID"
 grep -q "/data/homebrew/$TITLE_ID/games" "$HERE/shell/main.c" || die "shell/main.c GAMES_DIR is not /data/homebrew/$TITLE_ID/games"
+# V11: the web helper beside the eboot (src/web.rs reads /app0/web/r5web.elf, or the folder's full path)
+if [[ -s "$WEB_ELF" ]]; then
+    mkdir -p "$APPDIR/web"
+    cp "$WEB_ELF" "$APPDIR/web/r5web.elf"
+    grep -q "/data/homebrew/$TITLE_ID/web/r5web.elf" "$HERE/src/web.rs" || die "src/web.rs does not look for the helper in /data/homebrew/$TITLE_ID/web"
+fi
 "$TOOL" self --inspect --file "$APPDIR/eboot.bin" | grep -E "integrity|digest" | sed 's/^/   /' || true
 ZIP="$BUILD/app/Ruffle5-$TITLE_ID.zip"; rm -f "$ZIP"
-(cd "$BUILD/app" && zip -qr "$ZIP" "$TITLE_ID")
+(cd "$BUILD/app" && zip -qrX "$ZIP" "$TITLE_ID")    # -X: without the owner's ids
 log "done: $APPDIR"
 echo "   $(du -sh "$APPDIR/eboot.bin" | cut -f1) eboot.bin · zip: $ZIP"
 echo "   install: copy the $TITLE_ID folder to /data/homebrew/ on the console (FTP), so that"
 echo "   /data/homebrew/$TITLE_ID/eboot.bin exists; a 'Ruffle5' tile appears under Games."
-echo "   UPDATING: copy eboot.bin and sce_sys/ over the old ones -- do not delete the folder first:"
+echo "   UPDATING: copy eboot.bin, sce_sys/ and web/ over the old ones -- do not delete the folder first:"
 echo "   games/ holds your games and Custom Mappings/ your controls (copy a shipped preset again only"
 echo "   if you want it back as it ships: it replaces your edits to that game's mapping)."
 if [[ $RUFFLE == 1 ]]; then
@@ -342,6 +497,9 @@ if [[ $RUFFLE == 1 ]]; then
     echo "       Mappings: /data/homebrew/$TITLE_ID/Custom Mappings/ (presets shipped:"
     echo "       $(for f in "$HERE/Custom Mappings"/*.controls.txt; do b="${f##*/}"; printf '%s ' "${b%.controls.txt}"; done)). Log: /data/ruffle5/ruffle.log"
     echo "       (a [Game] ms per loop line every 5 s while a game plays)"
+    echo "       Web games (1.000.039): a .url file with a web address in games/ plays in the web engine,"
+    echo "       BrowserPS5 RN (PPSA97024, installed separately), through web/r5web.elf. Its log:"
+    echo "       /data/ruffle5/web/r5web.log"
 else
     echo "   3a: the screen should cycle through colours for 8 s, with toasts. Log: /data/ruffle5/ruffle.log"
 fi

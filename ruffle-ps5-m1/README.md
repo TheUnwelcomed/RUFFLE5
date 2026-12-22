@@ -19,7 +19,7 @@ What's in it:
 
 ## Setup (once)
 
-Linux or macOS, no root needed. On the Bytesized host everything goes under `$HOME`.
+Linux or macOS, no root needed. On the build server everything goes under `$HOME`.
 
 1. **clang + lld 18 or newer.** Linux without root: unpack an LLVM release
    (`clang+llvm-18.1.8-x86_64-linux-gnu-ubuntu-18.04.tar.xz` from

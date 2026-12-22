@@ -4,7 +4,7 @@ A PS5 title links RADV as a static archive built from Mesa-26.2-with-a-PS5-winsy
 the platform layer that supplies the libc functions RADV needs. The established, hardware-tested
 combination is Mihawk's three repos; we use them as intended rather than hand-rolling a mix.
 
-You run this on the Bytesized server (it's a Mesa build — minutes, not seconds, and it needs meson).
+You run this on the build server (it's a Mesa build — minutes, not seconds, and it needs meson).
 Nothing here is specific to Ruffle; it produces `libvulkan_radeon.ps5.a`, which many PS5 titles link.
 
 ## 0. Prerequisites (no root)

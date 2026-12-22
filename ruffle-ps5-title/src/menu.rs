@@ -1,5 +1,5 @@
-//! PS5_RUFFLE_MENU_V2 — the screen the title opens on: pick a game, set its controls, change
-//! settings, look at badges.
+//! PS5_RUFFLE_MENU_V6 — the screen the title opens on: pick a game, set its controls, change
+//! settings, look at badges; find more online.
 //!
 //! The layout follows ProsperoStore's home screen (darkxex/BlackBearReloaded, GPL-3.0-or-later:
 //! `src/app/store.cpp`): a top bar with the mark, the wordmark and the sections as tabs under a line
@@ -18,10 +18,24 @@
 //! its `ruffle5` folder: every `.swf`, and the first `.swf` in each sub-folder. A `<name>.png` beside
 //! the file (or `cover.png` / `icon.png` in the folder) is the picture, else a cover Ruffle5 took
 //! (/data/ruffle5/covers); without one, a tile gets a colour from its name and its initials.
+//!
+//! V3: Director / Shockwave games too (src/shockwave.rs): a `.dcr`, `.dir` or `.dxr` file, or a
+//! folder holding one (with its casts and Xtras) — started by the movie its Projector.ini names, or
+//! its only .dcr (src/dirinfo.rs). A folder game's controls are named after the folder.
+//!
+//! V5 (1.000.027): the Online tab (src/online.rs) — Flash games and movies from the Internet
+//! Archive and Flash Museum; a fetched game lands in the games folder in a folder of its own, whose
+//! online.txt names the movie to play and the title to show. A rescan reuses the GPU pictures of
+//! the games before it (each rescan used to add a new set).
+//!
+//! V6 (1.000.039): web games (src/web.rs) — a `<name>.url` file with a web address, in the games
+//! folder or in a folder of its own (with a cover.png), is listed as a game of its own kind and
+//! has a category, Web. Playing one hands the console to the web engine (BrowserPS5 RN); the menu
+//! only lists it.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use crate::badges::{self, Badges, Live, BADGES};
-use crate::input::{BTN_CIRCLE, BTN_CROSS, BTN_DOWN, BTN_L1, BTN_L2, BTN_LEFT, BTN_R1, BTN_RIGHT, BTN_SQUARE, BTN_TRIANGLE, BTN_UP};
+use crate::input::{BTN_CIRCLE, BTN_CROSS, BTN_DOWN, BTN_L1, BTN_L2, BTN_LEFT, BTN_OPTIONS, BTN_R1, BTN_R2, BTN_RIGHT, BTN_SQUARE, BTN_TRIANGLE, BTN_UP};
 use crate::keyboard::Osk;
 use crate::library::{now_secs, Library};
 use crate::paths::{self, Paths};
@@ -33,25 +47,25 @@ use crate::widgets::*;
 use ruffle_core::events::{LogicalKey, NamedKey, PlayerEvent};
 
 // ---- the layout (store.cpp's constants, 1920x1080) ----
-const MARGIN: f32 = 96.0;
-const RIGHT: f32 = W - MARGIN;
+pub(crate) const MARGIN: f32 = 96.0;
+pub(crate) const RIGHT: f32 = W - MARGIN;
 const TOP_Y: f32 = 64.0; // the top bar's centre line
 const TAB_H: f32 = 44.0;
 const TABS_START: f32 = 560.0;
 const TAB_PAD: f32 = 34.0;
 const TAB_GAP: f32 = 2.0;
-const STAGE_KICKER_Y: f32 = 236.0;
-const STAGE_TITLE_Y: f32 = 330.0;
-const STAGE_META_Y: f32 = 384.0;
-const STAGE_TEXT_Y: f32 = 436.0;
-const STAGE_BUTTONS_Y: f32 = 548.0;
-const SHELF_HEAD_Y: f32 = 694.0;
-const SHELF_TILES_Y: f32 = 718.0;
-const TILE_W: f32 = 368.0;
-const TILE_H: f32 = 207.0;
-const TILE_GAP: f32 = 24.0;
-const TILE_RADIUS: f32 = 18.0;
-const LIFT: f32 = 0.06;
+pub(crate) const STAGE_KICKER_Y: f32 = 236.0;
+pub(crate) const STAGE_TITLE_Y: f32 = 330.0;
+pub(crate) const STAGE_META_Y: f32 = 384.0;
+pub(crate) const STAGE_TEXT_Y: f32 = 436.0;
+pub(crate) const STAGE_BUTTONS_Y: f32 = 548.0;
+pub(crate) const SHELF_HEAD_Y: f32 = 694.0;
+pub(crate) const SHELF_TILES_Y: f32 = 718.0;
+pub(crate) const TILE_W: f32 = 368.0;
+pub(crate) const TILE_H: f32 = 207.0;
+pub(crate) const TILE_GAP: f32 = 24.0;
+pub(crate) const TILE_RADIUS: f32 = 18.0;
+pub(crate) const LIFT: f32 = 0.06;
 const HINTS_Y: f32 = 1012.0;
 const HOLD_BAR_Y: f32 = 842.0;
 const CLOSE_DELAY: f32 = 0.3;
@@ -66,6 +80,9 @@ pub enum Tab {
     Games,
     Favorites,
     Recent,
+    /// V5: games and movies from the Internet Archive and Flash Museum (src/online.rs); 1.000.028
+    /// Flashpoint too. Shown as "Flash Browser" since 1.000.029 (it was "Online").
+    Online,
     Badges,
     Settings,
 }
@@ -76,6 +93,7 @@ impl Tab {
             Tab::Games => "Games",
             Tab::Favorites => "Favorites",
             Tab::Recent => "Recent",
+            Tab::Online => "Flash Browser",
             Tab::Badges => "Badges",
             Tab::Settings => "Settings",
         }
@@ -90,8 +108,75 @@ impl Tab {
     }
 }
 
+/// What plays a game.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    /// A .swf: Ruffle (src/game.rs).
+    Flash,
+    /// A Director movie: DirPlayer (src/shockwave.rs).
+    Shockwave,
+    /// 1.000.039: a link to a web game (src/web.rs): the web engine, a title of its own.
+    Web,
+}
+
+/// 1.000.033: what the shelves show, R2 changing it (Games, Favorites and Recent alike; for the
+/// session, All at each start). Each game is in one of those after All: an animation in
+/// Animations, the others by what plays them (1.000.039: Web, for links to web games).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Category {
+    All,
+    Flash,
+    /// Director games without a Shockwave 3D cast member.
+    Shockwave,
+    /// Director games with one (src/dir3d.rs).
+    Shockwave3d,
+    /// 1.000.039: links to web games (src/web.rs).
+    Web,
+    /// Movies known to be animations (`Game::animation`), Flash or Shockwave.
+    Animations,
+}
+
+impl Category {
+    pub const ALL: [Category; 6] = [Category::All, Category::Flash, Category::Shockwave, Category::Shockwave3d, Category::Web, Category::Animations];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Category::All => "All",
+            Category::Flash => "Flash",
+            Category::Shockwave => "Shockwave",
+            Category::Shockwave3d => "Shockwave 3D",
+            Category::Web => "Web",
+            Category::Animations => "Animations",
+        }
+    }
+
+    pub fn holds(self, g: &Game) -> bool {
+        match self {
+            Category::All => true,
+            Category::Flash => g.kind == Kind::Flash && !g.animation,
+            Category::Shockwave => g.kind == Kind::Shockwave && !g.three_d && !g.animation,
+            Category::Shockwave3d => g.kind == Kind::Shockwave && g.three_d && !g.animation,
+            Category::Web => g.kind == Kind::Web && !g.animation,
+            Category::Animations => g.animation,
+        }
+    }
+
+    fn next(self) -> Category {
+        let i = Self::ALL.iter().position(|&c| c == self).unwrap_or(0);
+        Self::ALL[(i + 1) % Self::ALL.len()]
+    }
+}
+
 pub struct Game {
+    pub kind: Kind,
+    /// The movie to open (for a Shockwave folder: the one its projector starts).
     pub path: String,
+    /// The path the controls files are looked up for: `path`, or for a Shockwave folder game
+    /// `<folder>/<folder name>.dcr` (no such file: its stem names the mapping, and the folder is
+    /// where a `.controls.txt` beside it would be).
+    pub controls_path: String,
+    /// "Director 8.0" for a Shockwave game.
+    pub director: Option<String>,
     pub file: String,
     /// The file's stem: what its controls files are named after.
     pub stem: String,
@@ -104,21 +189,42 @@ pub struct Game {
     pub own_picture: bool,
     /// It has a mapping of its own in Custom Mappings.
     pub mapping: bool,
+    /// 1.000.028: the folder the game is in, in the games folder or a USB drive's (a game in a
+    /// folder of its own), which Delete removes; None for a movie on its own in one of those (Delete
+    /// removes the file and the picture beside it).
+    pub folder: Option<String>,
+    /// 1.000.028: fetched by the Online tab (its folder's online.txt names the movie).
+    pub online: bool,
+    /// 1.000.033: a Director game with a Shockwave 3D cast member (src/dir3d.rs).
+    pub three_d: bool,
+    /// 1.000.033: an animation, not a game: its source says so (Flashpoint's Animations library,
+    /// online.txt `kind = Animation`), or it is in a folder named Animations in the games folder.
+    pub animation: bool,
     thumb_png: Option<Vec<u8>>,
     pub thumb: Option<ImageId>,
     pub accent: Color,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     Play(usize),
+    /// The Online tab fetched a game, or it was there already: look again, then play this movie.
+    PlayFile(String),
+    /// The Online tab fetched a game: look again.
+    Added(String),
     EditControls(usize),
     EditAllControls,
+    /// 1.000.031: Settings > On-screen keyboard (for all games).
+    EditKeyboard,
+    /// 1.000.033: Settings > Search keyboard.
+    EditSearchKeyboard,
     Quit,
     Rescan,
     ClearRecent,
     /// A setting changed (already applied to the Settings passed in).
     Setting(Row),
+    /// 1.000.028: the player confirmed deleting this game (Menu::delete_game).
+    Delete(usize),
 }
 
 /// What the menu needs from the pad this frame.
@@ -153,6 +259,11 @@ pub struct Menu {
     hold_armed: bool,
     search: String,
     osk: Osk,
+    /// 1.000.033: the shelves' category (R2) and what is known of the Director files (3D or not).
+    category: Category,
+    dir3d: crate::dir3d::Cache,
+    /// The folders (1.000.033: the search keyboard takes the all-games keyboard settings).
+    paths: Paths,
     settings_page: SettingsPage,
     badge_focus: usize,
     badge_scroll: Smooth,
@@ -181,10 +292,40 @@ pub struct Menu {
     launch: Option<(usize, f32)>,
     /// Seconds since the menu came back: the ribbons sweep off it.
     uncover: f32,
+    /// The Online tab (src/online.rs).
+    pub online: crate::online::Online,
+    /// GPU pictures of the games before a rescan, reused for the games after it.
+    spare_images: Vec<ImageId>,
+    /// 1.000.028: Delete asked for this game; seconds the question has been shown.
+    confirm_delete: Option<(usize, f32)>,
 }
 
 /// How long the ribbon wipe into a game takes.
 pub const LAUNCH_TIME: f32 = 0.5;
+
+/// A path as the player knows it: "games/…" inside the games folder, "USB: …" on a drive.
+fn short_path(p: &str, games_dir: &str) -> String {
+    if let Some(rest) = p.strip_prefix(games_dir).and_then(|r| r.strip_prefix('/')) {
+        return format!("games/{rest}");
+    }
+    for usb in ["/mnt/usb0/", "/mnt/usb1/"] {
+        if let Some(rest) = p.strip_prefix(usb) {
+            return format!("USB: {rest}");
+        }
+    }
+    p.to_string()
+}
+
+/// The folders the menu lists games in: the games folder, then each USB drive's ruffle5 folder
+/// and its root.
+pub fn scan_roots(games_dir: &str) -> Vec<String> {
+    let mut dirs = vec![games_dir.to_string()];
+    for usb in ["/mnt/usb0", "/mnt/usb1"] {
+        dirs.push(format!("{usb}/ruffle5"));
+        dirs.push(usb.to_string());
+    }
+    dirs
+}
 
 impl Menu {
     /// Scan the folders. Nothing is uploaded to the GPU yet (`load_pictures`).
@@ -206,6 +347,9 @@ impl Menu {
             hold_armed: true,
             search: String::new(),
             osk: Osk::new(),
+            category: Category::All,
+            dir3d: crate::dir3d::Cache::load(&format!("{}/shockwave3d.txt", paths.data)),
+            paths: paths.clone(),
             settings_page: SettingsPage { cat: 0, row: 0, in_rows: false },
             badge_focus: 0,
             badge_scroll: Smooth::default(),
@@ -225,6 +369,9 @@ impl Menu {
             settings_hl: Smooth::default(),
             launch: None,
             uncover: 0.0,
+            online: crate::online::Online::new(&paths.games),
+            spare_images: Vec::new(),
+            confirm_delete: None,
         };
         m.scan(paths);
         m
@@ -233,13 +380,13 @@ impl Menu {
     /// Look (again) for games in the folders.
     pub fn scan(&mut self, paths: &Paths) {
         self.report.clear();
-        let mut games = Vec::new();
-        let mut dirs = vec![paths.games.clone()];
-        for usb in ["/mnt/usb0", "/mnt/usb1"] {
-            dirs.push(format!("{usb}/ruffle5"));
-            dirs.push(usb.to_string());
-        }
-        for dir in &dirs {
+        let mut games: Vec<Game> = Vec::new();
+        // 1.000.033: a folder named Animations in one of these holds animations, each listed as a
+        // game is (a movie, or a folder of its own), sorted into Animations
+        let mut dirs: std::collections::VecDeque<(String, bool)> = scan_roots(&paths.games).into_iter().map(|d| (d, false)).collect();
+        while let Some((dir, animations)) = dirs.pop_front() {
+            let dir = &dir;
+            let first = games.len();
             let Ok(entries) = std::fs::read_dir(dir) else {
                 if dir == &paths.games {
                     self.report.push(format!("menu: cannot list {dir}"));
@@ -255,22 +402,64 @@ impl Menu {
                     let stem = &n[..n.len() - 4];
                     let thumb = [format!("{dir}/{stem}.png"), format!("{dir}/{stem}.PNG")].into_iter().find(|p| std::path::Path::new(p).is_file());
                     games.push(Self::game(paths, &full, &n, None, thumb, &mut self.report));
-                } else if std::path::Path::new(&full).is_dir() {
-                    // A game in its own folder: its first .swf, its cover.png / icon.png.
-                    if let Ok(inner) = std::fs::read_dir(&full) {
-                        let mut files: Vec<String> = inner.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
-                        files.sort_by_key(|n| n.to_ascii_lowercase());
-                        if let Some(swf) = files.iter().find(|f| f.to_ascii_lowercase().ends_with(".swf")) {
-                            let stem = &swf[..swf.len() - 4];
-                            let thumb = [format!("{full}/{stem}.png"), format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
-                            games.push(Self::game(paths, &format!("{full}/{swf}"), swf, Some(&n), thumb, &mut self.report));
+                } else if crate::dirinfo::is_movie(&n) && std::path::Path::new(&full).is_file() {
+                    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(&n);
+                    let thumb = [format!("{dir}/{stem}.png"), format!("{dir}/{stem}.PNG")].into_iter().find(|p| std::path::Path::new(p).is_file());
+                    games.push(Self::director_game(paths, &full, stem, &full, None, thumb));
+                } else if crate::web::is_link(&n) && std::path::Path::new(&full).is_file() {
+                    // 1.000.039: a web game, a file with its address (src/web.rs)
+                    let stem = n.rsplit_once('.').map(|(s, _)| s).unwrap_or(&n);
+                    let thumb = [format!("{dir}/{stem}.png"), format!("{dir}/{stem}.PNG")].into_iter().find(|p| std::path::Path::new(p).is_file());
+                    games.push(Self::web_game(&full, &n, None, thumb, &mut self.report));
+                } else if !animations && n.eq_ignore_ascii_case("animations") && std::path::Path::new(&full).is_dir() {
+                    dirs.push_back((full.clone(), true));
+                } else if !n.starts_with('.') && std::path::Path::new(&full).is_dir() {
+                    // A game in its own folder (V4: or in the one folder inside it, as unzipping
+                    // into a folder of the same name leaves it). Skipped folders are logged for
+                    // the games folder and a USB drive's ruffle5 folder, not a drive's root.
+                    let logged = dir == &paths.games || dir.ends_with("/ruffle5");
+                    if Self::folder_game(paths, &full, &n, &mut games, &mut self.report) {
+                        if let Some(g) = games.last_mut() {
+                            g.folder = Some(full.clone());
                         }
+                        continue;
                     }
+                    let subdirs = Self::list(&full).into_iter().filter(|f| !f.starts_with('.') && std::path::Path::new(&format!("{full}/{f}")).is_dir()).collect::<Vec<_>>();
+                    if subdirs.len() == 1 && Self::folder_game(paths, &format!("{full}/{}", subdirs[0]), &n, &mut games, &mut self.report) {
+                        if let Some(g) = games.last_mut() {
+                            g.folder = Some(full.clone());
+                        }
+                        if logged {
+                            self.report.push(format!("menu: {n}/ is one folder down, in {n}/{}/ (listed)", subdirs[0]));
+                        }
+                    } else if logged {
+                        let files = Self::list(&full);
+                        let shown: Vec<&str> = files.iter().take(8).map(|f| f.as_str()).collect();
+                        self.report.push(format!(
+                            "menu: {dir}/{n}/ not listed: no .swf, no Director movie (.dcr/.dir/.dxr) and no web link (.url) in it; {} entries: {}{}",
+                            files.len(),
+                            shown.join(", "),
+                            if files.len() > shown.len() { ", ..." } else { "" }
+                        ));
+                    }
+                }
+            }
+            if animations {
+                for g in &mut games[first..] {
+                    g.animation = true;
                 }
             }
         }
         // The same file seen twice (a USB drive's root and its ruffle5 folder): keep one.
         games.dedup_by(|a, b| a.path == b.path);
+        // 1.000.033: which Director games have Shockwave 3D (each file read once, then by its size
+        // and time from shockwave3d.txt)
+        let mut three_d = 0;
+        for g in games.iter_mut().filter(|g| g.kind == Kind::Shockwave) {
+            g.three_d = self.dir3d.game(&g.path, g.folder.is_some(), &mut self.report);
+            three_d += g.three_d as usize;
+        }
+        self.dir3d.save();
         // Two games with one key would share saves, a cover and play time: those get their path's
         // hash added; every other game keeps the key it always had.
         let keys: Vec<String> = games.iter().map(|g| g.key.clone()).collect();
@@ -280,11 +469,188 @@ impl Menu {
             }
         }
         games.sort_by_key(|g| g.name.to_lowercase());
-        self.report.push(format!("menu: {} game(s) in {} and USB drives", games.len(), paths.games));
+        self.report.push(format!(
+            "menu: {} game(s) in {} and USB drives: {} Flash, {} Shockwave, {three_d} of them Shockwave 3D; {} animation(s); {} web link(s)",
+            games.len(),
+            paths.games,
+            games.iter().filter(|g| g.kind == Kind::Flash).count(),
+            games.iter().filter(|g| g.kind == Kind::Shockwave).count(),
+            games.iter().filter(|g| g.animation).count(),
+            games.iter().filter(|g| g.kind == Kind::Web).count()
+        ));
         self.lifts = vec![Smooth::default(); games.len()];
+        self.spare_images.extend(self.games.iter().filter_map(|g| g.thumb));
         self.games = games;
         self.focus = [0; 3];
         self.scroll.snap(0.0);
+        // indices into the old list mean nothing in the new one
+        self.pending_cover = None;
+        self.confirm_delete = None;
+        self.stage_game = None;
+        self.online.refresh_installed();
+    }
+
+    /// Where the shelves' focus is (to put it back after a rescan).
+    pub fn focus(&self) -> [usize; 3] {
+        self.focus
+    }
+
+    /// Put the shelves' focus back (each is kept inside its shelf as the menu updates).
+    pub fn set_focus(&mut self, focus: [usize; 3]) {
+        self.focus = focus;
+    }
+
+    /// 1.000.028: delete game `gi` — its own folder (a folder game), else its movie and the picture
+    /// beside it. Its saves, cover and play time stay (they are kept by its key, so a game fetched
+    /// again finds them). Never a folder the menu looks in itself. Returns what went, for the log,
+    /// and whether it went to the trash folder rather than off the disk.
+    ///
+    /// 1.000.032: what the console refuses to remove (every removal in the 1.000.031 log) is moved
+    /// into the games folder's `.ruffle5-trash` (fsutil::remove_or_trash), which the menu does not
+    /// list; Ruffle5 tries to empty it at each start.
+    pub fn delete_game(&self, gi: usize) -> Result<(String, bool), String> {
+        use crate::fsutil::{remove_or_trash, Removed};
+        let g = self.games.get(gi).ok_or_else(|| "no such game".to_string())?;
+        let roots = scan_roots(&self.games_dir);
+        let root_of = |p: &str| std::path::Path::new(p).parent().map(|d| d.to_string_lossy().into_owned()).filter(|d| roots.contains(d));
+        let said = |what: &str, r: Removed| match r {
+            Removed::Gone => (what.to_string(), false),
+            Removed::Trashed(to, why) => (format!("{what} moved to {to} (the console refused removing it: {why})"), true),
+        };
+        match &g.folder {
+            Some(folder) => {
+                let name = std::path::Path::new(folder).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let Some(root) = root_of(folder).filter(|_| !name.is_empty() && !name.starts_with('.') && !roots.contains(folder)) else {
+                    return Err(format!("{folder} is not a game's own folder"));
+                };
+                let r = remove_or_trash(folder, &root).map_err(|e| format!("{folder}: {e}"))?;
+                Ok(said(&format!("{folder}/"), r))
+            }
+            None => {
+                let Some(root) = root_of(&g.path) else {
+                    return Err(format!("{} is not in a games folder", g.path));
+                };
+                let (mut text, trashed) = said(&g.path, remove_or_trash(&g.path, &root).map_err(|e| format!("{}: {e}", g.path))?);
+                if let Some((dir, file)) = g.path.rsplit_once('/') {
+                    let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file);
+                    for ext in ["png", "PNG"] {
+                        let picture = format!("{dir}/{stem}.{ext}");
+                        if std::path::Path::new(&picture).is_file() {
+                            if let Ok(r) = remove_or_trash(&picture, &root) {
+                                text.push_str(&format!(", {}", said(&picture, r).0));
+                            }
+                        }
+                    }
+                }
+                Ok((text, trashed))
+            }
+        }
+    }
+
+    /// A folder's entry names, sorted case-insensitively (empty if it cannot be read).
+    fn list(dir: &str) -> Vec<String> {
+        let mut files: Vec<String> = std::fs::read_dir(dir)
+            .map(|it| it.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        files.sort_by_key(|n| n.to_ascii_lowercase());
+        files
+    }
+
+    /// The game in folder `full` (named after `name`, the folder in the games folder): the Director
+    /// movie its projector starts, else its first .swf. True if one was added.
+    ///
+    /// 1.000.032: Director first. A Director game's folder can hold .swf files of its own (Flash cast
+    /// members, a web site's advert loader): Paul Blart: Mall Cop's (gameloader.dcr, paul_blart.dcr,
+    /// advert_loader.swf) started its 100x100 advert loader, a white screen.
+    fn folder_game(paths: &Paths, full: &str, name: &str, games: &mut Vec<Game>, report: &mut Vec<String>) -> bool {
+        let files = Self::list(full);
+        // V5: a game the Online tab fetched names its movie (the item may hold several .swf files)
+        // and its title in online.txt. 1.000.028: the movie may be a Director one (Flashpoint),
+        // named, keyed and mapped after the folder as a Director game in its own folder is.
+        let online = crate::online::read_online_txt(&format!("{full}/online.txt"));
+        if let Some(movie) = online.get("movie").filter(|m| std::path::Path::new(&format!("{full}/{m}")).is_file()) {
+            let thumb = [format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
+            let file = movie.rsplit('/').next().unwrap_or(movie).to_string();
+            let path = format!("{full}/{movie}");
+            let mut g = if crate::dirinfo::is_movie(&file) {
+                Self::director_game(paths, &path, name, &format!("{full}/{name}.dcr"), Some(name), thumb)
+            } else {
+                Self::game(paths, &path, &file, Some(name), thumb, report)
+            };
+            if let Some(t) = online.get("title").filter(|t| !t.is_empty()) {
+                g.name = t.clone();
+            }
+            // 1.000.033: what its source called it (Flashpoint: Game, or Animation for its
+            // Animations library)
+            g.animation = online.get("kind").is_some_and(|k| k.eq_ignore_ascii_case("animation"));
+            g.online = true;
+            games.push(g);
+            return true;
+        }
+        if let Some(movie) = crate::dirinfo::launcher(full, &files) {
+            // A Director game in its own folder: named and mapped after the folder.
+            let thumb = [format!("{full}/{name}.png"), format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
+            let controls_path = format!("{full}/{name}.dcr");
+            if let Some(swf) = files.iter().find(|f| f.to_ascii_lowercase().ends_with(".swf")) {
+                report.push(format!("menu: {full}/: Director movie {movie} chosen over {swf}"));
+            }
+            games.push(Self::director_game(paths, &format!("{full}/{movie}"), name, &controls_path, Some(name), thumb));
+            return true;
+        }
+        if let Some(swf) = files.iter().find(|f| f.to_ascii_lowercase().ends_with(".swf")) {
+            let stem = &swf[..swf.len() - 4];
+            let thumb = [format!("{full}/{stem}.png"), format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
+            games.push(Self::game(paths, &format!("{full}/{swf}"), swf, Some(name), thumb, report));
+            return true;
+        }
+        // 1.000.039: a web game in a folder of its own (its link, and a cover.png)
+        if let Some(link) = files.iter().find(|f| crate::web::is_link(f)) {
+            let stem = link.rsplit_once('.').map(|(s, _)| s).unwrap_or(link);
+            let thumb = [format!("{full}/{stem}.png"), format!("{full}/cover.png"), format!("{full}/icon.png")].into_iter().find(|p| std::path::Path::new(p).is_file());
+            games.push(Self::web_game(&format!("{full}/{link}"), link, Some(name), thumb, report));
+            return true;
+        }
+        false
+    }
+
+    /// 1.000.039: a web game, the link file at `path` (src/web.rs): named by its `title` line, else
+    /// after its folder or the file. Its site is shown where a Director game shows its version.
+    fn web_game(path: &str, file: &str, folder: Option<&str>, thumb: Option<String>, report: &mut Vec<String>) -> Game {
+        let stem = file.rsplit_once('.').map(|(s, _)| s).unwrap_or(file).to_string();
+        let (title, site) = match crate::web::read_link(path) {
+            Ok(link) => (link.title.clone(), crate::web::host_of(&link.url)),
+            Err(e) => {
+                report.push(format!("menu: {e} (listed; it will say so when played)"));
+                (None, None)
+            }
+        };
+        let name = title.unwrap_or_else(|| pretty_name(folder.unwrap_or(&stem)));
+        let key = format!("web-{}", paths::game_key(folder.unwrap_or(&stem)));
+        let size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        let own_picture = thumb.is_some();
+        let thumb_png = thumb.and_then(|p| std::fs::read(&p).ok());
+        let accent = Color::hue(hash(&stem) as f32 / u32::MAX as f32, 0.55, 0.78);
+        Game {
+            kind: Kind::Web,
+            path: path.to_string(),
+            controls_path: path.to_string(),
+            director: site,
+            file: file.to_string(),
+            name,
+            stem,
+            key,
+            size,
+            info: None,
+            own_picture,
+            mapping: false,
+            folder: None,
+            online: false,
+            three_d: false,
+            animation: false,
+            thumb_png,
+            thumb: None,
+            accent,
+        }
     }
 
     fn game(paths: &Paths, path: &str, file: &str, folder: Option<&str>, thumb: Option<String>, report: &mut Vec<String>) -> Game {
@@ -304,7 +670,10 @@ impl Menu {
         let accent = Color::hue(hash(&stem) as f32 / u32::MAX as f32, 0.55, 0.78);
         let mapping = std::path::Path::new(&crate::controls::mapping_file(paths, Some(&stem))).is_file();
         Game {
+            kind: Kind::Flash,
             path: path.to_string(),
+            controls_path: path.to_string(),
+            director: None,
             file: file.to_string(),
             name: pretty_name(folder.unwrap_or(&stem)),
             stem,
@@ -313,6 +682,61 @@ impl Menu {
             info,
             own_picture,
             mapping,
+            folder: None,
+            online: false,
+            three_d: false,
+            animation: false,
+            thumb_png,
+            thumb: None,
+            accent,
+        }
+    }
+
+    /// A Director game: the movie at `path`, named (and its controls) after `stem` — the file's
+    /// stem, or its folder's name.
+    fn director_game(paths: &Paths, path: &str, stem: &str, controls_path: &str, folder: Option<&str>, thumb: Option<String>) -> Game {
+        let file = path.rsplit('/').next().unwrap_or(path).to_string();
+        // A folder game's size is the folder's movies and casts together.
+        let size = match folder {
+            Some(_) => std::path::Path::new(path)
+                .parent()
+                .and_then(|d| std::fs::read_dir(d).ok())
+                .map(|it| {
+                    it.filter_map(|e| e.ok())
+                        .filter(|e| {
+                            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+                            crate::dirinfo::is_movie(&n) || n.ends_with(".cct") || n.ends_with(".cst") || n.ends_with(".cxt")
+                        })
+                        .filter_map(|e| e.metadata().ok())
+                        .map(|m| m.len())
+                        .sum()
+                })
+                .unwrap_or(0),
+            None => std::fs::metadata(path).map(|m| m.len()).unwrap_or(0),
+        };
+        let key = paths::game_key(stem);
+        let own_picture = thumb.is_some();
+        let picture = thumb.or_else(|| Some(paths.cover(&key)).filter(|p| std::path::Path::new(p).is_file()));
+        let thumb_png = picture.and_then(|p| std::fs::read(&p).ok());
+        let accent = Color::hue(hash(stem) as f32 / u32::MAX as f32, 0.55, 0.78);
+        let mapping = std::path::Path::new(&crate::controls::mapping_file(paths, Some(stem))).is_file();
+        Game {
+            kind: Kind::Shockwave,
+            path: path.to_string(),
+            controls_path: controls_path.to_string(),
+            director: crate::dirinfo::describe(path),
+            file,
+            name: pretty_name(folder.unwrap_or(stem)),
+            stem: stem.to_string(),
+            key,
+            size,
+            info: None,
+            own_picture,
+            mapping,
+            folder: None,
+            online: false,
+            three_d: false,
+            animation: false,
             thumb_png,
             thumb: None,
             accent,
@@ -332,7 +756,14 @@ impl Menu {
                 match crate::ui::decode_png(&png) {
                     Ok((w, h, rgba)) if w > 0 && h > 0 => {
                         let (w, h, rgba) = crate::ui::shrink_rgba(w, h, &rgba, 1024);
-                        g.thumb = Some(ui.add_image(device, queue, w, h, &rgba));
+                        // a slot of a picture from before the rescan, else a new one
+                        g.thumb = Some(match self.spare_images.pop() {
+                            Some(id) => {
+                                ui.replace_image(device, queue, id, w, h, &rgba);
+                                id
+                            }
+                            None => ui.add_image(device, queue, w, h, &rgba),
+                        });
                     }
                     Ok(_) => {}
                     Err(e) => self.report.push(format!("menu: {}: picture not decoded: {e}", g.file)),
@@ -406,18 +837,37 @@ impl Menu {
     }
 
     fn tabs(&self, settings: &Settings) -> Vec<Tab> {
+        // 1.000.029: Flash Browser last before Settings (it came after Recent).
         let mut t = vec![Tab::Games, Tab::Favorites, Tab::Recent];
         if settings.badges {
             t.push(Tab::Badges);
         }
+        t.push(Tab::Online);
         t.push(Tab::Settings);
         t
     }
 
+    /// The search keyboard, as its settings have it (1.000.033; it kept the defaults before): those
+    /// of the on-screen keyboard for all games, then its own (Settings > Controls & Sound > Search
+    /// keyboard). Where it was moved to with L1 / R1 stays for the session unless they changed.
+    fn open_search(&mut self) {
+        let prefs = crate::controls::Controls::search_keyboard(&self.paths).keyboard;
+        if prefs != self.osk.prefs() {
+            self.osk.set_prefs(prefs);
+        }
+        self.osk.set_open(true);
+        sounds::play(Sfx::Select);
+    }
+
     fn compute_visible(&mut self, tab: Tab, library: &Library) {
+        self.visible = self.shelf_games(tab, library, self.category);
+    }
+
+    /// The games a shelf shows in `category`, with the search, in its order.
+    fn shelf_games(&self, tab: Tab, library: &Library, category: Category) -> Vec<usize> {
         let q = self.search.to_lowercase();
-        let matches = |g: &Game| q.is_empty() || g.name.to_lowercase().contains(&q) || g.file.to_lowercase().contains(&q);
-        self.visible = match tab {
+        let matches = |g: &Game| category.holds(g) && (q.is_empty() || g.name.to_lowercase().contains(&q) || g.file.to_lowercase().contains(&q));
+        match tab {
             Tab::Games => (0..self.games.len()).filter(|&i| matches(&self.games[i])).collect(),
             Tab::Favorites => (0..self.games.len()).filter(|&i| library.get(&self.games[i].key).favorite && matches(&self.games[i])).collect(),
             Tab::Recent => {
@@ -427,7 +877,7 @@ impl Menu {
                 v
             }
             _ => Vec::new(),
-        };
+        }
     }
 
     /// The focused game (on a shelf tab), as an index into `games`.
@@ -443,6 +893,23 @@ impl Menu {
         } else {
             None
         }
+    }
+
+    /// After a rescan: the wipe into the game whose movie is `path` (false if it is not listed).
+    pub fn launch_path(&mut self, path: &str) -> bool {
+        match self.games.iter().position(|g| g.path == path) {
+            Some(gi) => {
+                sounds::play(Sfx::Launch);
+                self.launch = Some((gi, 0.0));
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Every menu frame: the Online tab's answers, its pictures onto the GPU.
+    pub fn poll_online(&mut self, ui: &mut Ui, device: &wgpu::Device, queue: &wgpu::Queue) {
+        self.online.poll(ui, device, queue);
     }
 
     pub fn live(&self, library: &Library) -> Live {
@@ -465,8 +932,19 @@ impl Menu {
             }
             return None;
         }
+        // a toast waits for the menu to have faded in (one made as a game ended)
         if let Some((_, t)) = self.toast.as_mut() {
-            *t += dt;
+            if self.intro >= 1.0 {
+                *t += dt;
+            }
+        }
+        for msg in self.online.take_toasts() {
+            self.toast(&msg);
+        }
+        match self.online.take_outcome() {
+            Some(crate::online::Outcome::Play(path)) => return Some(Action::PlayFile(path)),
+            Some(crate::online::Outcome::Added(path)) => return Some(Action::Added(path)),
+            None => {}
         }
         if self.intro_delay > 0.0 {
             self.intro_delay -= dt;
@@ -530,8 +1008,24 @@ impl Menu {
                 self.hold_armed = false;
             }
         }
-        // Typing on a USB keyboard searches the shelves.
-        if tab.shelf().is_some() {
+        // 1.000.028: a delete waiting for its answer has the pad: Cross deletes, Circle keeps.
+        if let Some((gi, t)) = self.confirm_delete.as_mut() {
+            *t += dt;
+            let gi = *gi;
+            self.hold_armed = false;
+            if pressed & BTN_CROSS != 0 {
+                self.confirm_delete = None;
+                sounds::play(Sfx::Select);
+                return Some(Action::Delete(gi));
+            }
+            if pressed & (BTN_CIRCLE | BTN_OPTIONS) != 0 {
+                self.confirm_delete = None;
+                sounds::play(Sfx::Back);
+            }
+            return None;
+        }
+        // Typing on a USB keyboard searches the shelves (and the Online tab).
+        if tab.shelf().is_some() || tab == Tab::Online {
             for &c in pad.typed {
                 self.type_char(c, badges);
             }
@@ -553,6 +1047,16 @@ impl Menu {
         match tab {
             Tab::Games | Tab::Favorites | Tab::Recent => {
                 let shelf = tab.shelf().unwrap_or(0);
+                // 1.000.033: R2 changes the category
+                if pressed & BTN_R2 != 0 && !self.games.is_empty() {
+                    self.category = self.category.next();
+                    sounds::play(Sfx::Tab);
+                    self.focus[shelf] = 0;
+                    self.scroll.snap(0.0);
+                    self.shelf_anim = 0.0;
+                    self.stage_game = None;
+                    self.compute_visible(tab, library);
+                }
                 let n = self.visible.len();
                 if n > 0 {
                     let f = &mut self.focus[shelf];
@@ -580,6 +1084,10 @@ impl Menu {
                     } else if pressed & BTN_TRIANGLE != 0 {
                         sounds::play(Sfx::Select);
                         action = Some(Action::EditControls(gi));
+                    } else if pressed & BTN_OPTIONS != 0 {
+                        // 1.000.028: delete it (asked first)
+                        sounds::play(Sfx::Select);
+                        self.confirm_delete = Some((gi, 0.0));
                     } else if pressed & BTN_SQUARE != 0 {
                         let key = self.games[gi].key.clone();
                         let fav = library.toggle_favorite(&key);
@@ -590,8 +1098,7 @@ impl Menu {
                     }
                 }
                 if pressed & BTN_L2 != 0 {
-                    self.osk.set_open(true);
-                    sounds::play(Sfx::Select);
+                    self.open_search();
                 }
             }
             Tab::Badges => {
@@ -613,10 +1120,23 @@ impl Menu {
             Tab::Settings => {
                 action = self.update_settings(nav, pressed, settings, library);
             }
+            Tab::Online => {
+                self.online.update(dt, nav, pressed, &self.search, self.osk.is_open());
+                if pressed & BTN_L2 != 0 {
+                    self.open_search();
+                }
+            }
         }
 
+        // Circle on the Online tab while a game is being fetched: stops that.
+        if tab == Tab::Online && pressed & BTN_CIRCLE != 0 && self.online.busy() {
+            self.online.cancel();
+            sounds::play(Sfx::Back);
+            self.hold_armed = false;
+            pressed &= !BTN_CIRCLE;
+        }
         // Circle: clears a search first; held, it closes the title.
-        if pressed & BTN_CIRCLE != 0 && !self.search.is_empty() && tab.shelf().is_some() {
+        if pressed & BTN_CIRCLE != 0 && !self.search.is_empty() && (tab.shelf().is_some() || tab == Tab::Online) {
             self.search.clear();
             sounds::play(Sfx::Back);
             self.hold_armed = false;
@@ -715,6 +1235,8 @@ impl Menu {
                 sounds::play(Sfx::Select);
                 return Some(match act {
                     Act::EditAllControls => Action::EditAllControls,
+                    Act::EditKeyboard => Action::EditKeyboard,
+                    Act::EditSearchKeyboard => Action::EditSearchKeyboard,
                     Act::Rescan => Action::Rescan,
                     Act::ClearRecent => {
                         library.clear_recent();
@@ -794,6 +1316,9 @@ impl Menu {
             Tab::Games | Tab::Favorites | Tab::Recent => {
                 if self.visible.is_empty() {
                     self.draw_empty(ui, scene, tab);
+                    if !self.games.is_empty() {
+                        self.draw_categories(ui, scene, tab, library);
+                    }
                 } else {
                     self.draw_stage(ui, scene, library);
                     self.draw_shelf(ui, scene, tab, library);
@@ -801,13 +1326,17 @@ impl Menu {
             }
             Tab::Badges => self.draw_badges(ui, scene, library, badges),
             Tab::Settings => self.draw_settings(ui, scene, settings),
+            Tab::Online => self.online.draw(ui, scene),
         }
         self.draw_top_bar(ui, scene, &tabs);
         self.draw_hint_row(ui, scene, tab);
         if self.hold > CLOSE_DELAY {
             draw_hold_bar(ui, scene, self.hold, CLOSE_DELAY, CLOSE_HOLD, "Keep holding to close Ruffle5", Glyph::Circle, HOLD_BAR_Y);
         }
-        self.osk.draw(ui, scene, "Search");
+        self.osk.draw_typed(ui, scene, "Search", &self.search, "type to search");
+        if let Some((gi, t)) = self.confirm_delete {
+            self.draw_confirm_delete(ui, scene, gi, t);
+        }
         if let Some((msg, t)) = self.toast.clone() {
             toast(ui, scene, &msg, t, 2.4);
         }
@@ -818,6 +1347,34 @@ impl Menu {
         } else if self.uncover < 0.45 {
             ribbon_wipe(scene, 1.0 - self.uncover / 0.45);
         }
+    }
+
+    /// 1.000.028: "Delete <game>?" over the menu, with what goes and what stays.
+    fn draw_confirm_delete(&self, ui: &mut Ui, scene: &mut Scene, gi: usize, t: f32) {
+        let Some(g) = self.games.get(gi) else {
+            return;
+        };
+        let a = ease((t / 0.18).min(1.0));
+        scene.push_opacity(a);
+        scene.rect(Rect::new(0.0, 0.0, W, H), 0.0, NIGHT.with_alpha(0.62));
+        let r = Rect::new((W - 1000.0) * 0.5, 330.0 - (1.0 - a) * 24.0, 1000.0, 380.0);
+        card(scene, r, 28.0, 1.0);
+        let inner = r.w - 112.0;
+        let title = ui.fit(Face::Display, 40.0, &format!("Delete {}?", g.name), inner);
+        scene.text(ui, Face::Display, 40.0, &title, r.x + 56.0, centred(r.y + 76.0, 40.0), INK, Align::Left, 0.0);
+        let what = match &g.folder {
+            Some(folder) => format!("Its folder goes: {}", short_path(folder, &self.games_dir)),
+            None => format!("Its file goes: {}", short_path(&g.path, &self.games_dir)),
+        };
+        let what = ui.fit(Face::SemiBold, 24.0, &what, inner);
+        scene.text(ui, Face::SemiBold, 24.0, &what, r.x + 56.0, centred(r.y + 150.0, 24.0), INK.with_alpha(0.9), Align::Left, 0.0);
+        let kept = if g.online { "Its saves, cover and play time stay: fetch it again from Flash Browser and they are back." } else { "Its saves, cover and play time stay." };
+        let kept = ui.fit(Face::Regular, 22.0, kept, inner);
+        scene.text(ui, Face::Regular, 22.0, &kept, r.x + 56.0, centred(r.y + 196.0, 22.0), INK.with_alpha(0.7), Align::Left, 0.0);
+        let mut x = r.x + 56.0;
+        x += button(ui, scene, x, r.y + r.h - 108.0, 64.0, Glyph::Cross, "Delete", true, 0.6) + 16.0;
+        button(ui, scene, x, r.y + r.h - 108.0, 64.0, Glyph::Circle, "Keep", false, 0.0);
+        scene.pop_opacity();
     }
 
     /// Without the animation: Ruffle blue, lit from the top right, the mark large and faint.
@@ -899,6 +1456,7 @@ impl Menu {
         let game = &self.games[gi];
         let (name, file, size, info, thumb, accent, key, stem, mapping) =
             (game.name.clone(), game.file.clone(), game.size, game.info.clone(), game.thumb, game.accent, game.key.clone(), game.stem.clone(), game.mapping);
+        let (kind, director, three_d, animation) = (game.kind, game.director.clone(), game.three_d, game.animation);
         let rec = library.get(&key);
 
         // The picture: large, floating a little over its own colours; it settles in when the
@@ -949,11 +1507,27 @@ impl Menu {
         scene.push_opacity(come);
         let mx = MARGIN - 28.0 * (1.0 - come);
         ribbon_fold(scene, Rect::new(mx + 2.0, STAGE_KICKER_Y - 12.0, 28.0 * come.max(0.2), 6.0), ORANGE, 1.0);
-        let kicker = if rec.favorite { "FAVORITE FLASH GAME" } else { "FLASH GAME" };
+        let kicker = match (kind, three_d, animation, rec.favorite) {
+            (Kind::Flash, _, true, false) => "FLASH ANIMATION",
+            (Kind::Flash, _, true, true) => "FAVORITE FLASH ANIMATION",
+            (Kind::Shockwave, _, true, false) => "SHOCKWAVE ANIMATION",
+            (Kind::Shockwave, _, true, true) => "FAVORITE SHOCKWAVE ANIMATION",
+            (Kind::Flash, _, false, false) => "FLASH GAME",
+            (Kind::Flash, _, false, true) => "FAVORITE FLASH GAME",
+            (Kind::Shockwave, false, false, false) => "SHOCKWAVE GAME",
+            (Kind::Shockwave, false, false, true) => "FAVORITE SHOCKWAVE GAME",
+            (Kind::Shockwave, true, false, false) => "SHOCKWAVE 3D GAME",
+            (Kind::Shockwave, true, false, true) => "FAVORITE SHOCKWAVE 3D GAME",
+            (Kind::Web, _, _, false) => "WEB GAME",
+            (Kind::Web, _, _, true) => "FAVORITE WEB GAME",
+        };
         scene.text(ui, Face::SemiBold, 18.0, kicker, mx + 40.0, STAGE_KICKER_Y, ORANGE, Align::Left, 4.0);
         let headline = ui.fit(Face::Display, 88.0, &name, 1080.0);
         scene.text(ui, Face::Display, 88.0, &headline, mx - 4.0, STAGE_TITLE_Y, INK, Align::Left, 0.0);
         let mut meta = vec![file.clone(), size_text(size)];
+        if let Some(d) = &director {
+            meta.push(d.clone());
+        }
         if let Some(i) = &info {
             meta.push(format!("SWF {}", i.version));
             if i.width > 0 && i.height > 0 {
@@ -971,7 +1545,9 @@ impl Menu {
             format!("Played {} \u{b7} last {}", duration_text(rec.play_secs), ago_text(rec.last_played, now_secs()))
         };
         scene.text(ui, Face::Regular, 25.0, &played, mx, STAGE_TEXT_Y, INK.with_alpha(0.86), Align::Left, 0.0);
-        let mapping_note = if mapping {
+        let mapping_note = if kind == Kind::Web {
+            "Plays in the web engine (BrowserPS5 RN). There: touch pad click gives the controller to the game.".to_string()
+        } else if mapping {
             format!("Controls: its own, Custom Mappings/{stem}.controls.txt")
         } else {
             "Controls: the ones for all games (Triangle to give it its own).".to_string()
@@ -988,7 +1564,25 @@ impl Menu {
         scene.pop_opacity();
     }
 
+    /// 1.000.033: the categories, each with how many games of the shelf it holds, the current one
+    /// lit; R2 changes it (drawn as Flash Browser's sources are).
+    fn draw_categories(&self, ui: &mut Ui, scene: &mut Scene, tab: Tab, library: &Library) {
+        let mut x = RIGHT;
+        for c in Category::ALL.iter().rev() {
+            let on = *c == self.category;
+            let label = format!("{} {}", c.name(), self.shelf_games(tab, library, *c).len());
+            let w = ui.measure(Face::SemiBold, 20.0, &label, 0.0) + 36.0;
+            x -= w;
+            let r = Rect::new(x, SHELF_HEAD_Y - 30.0, w, 40.0);
+            scene.rect(r, 20.0, if on { ORANGE } else { NIGHT.with_alpha(0.8) });
+            scene.text(ui, Face::SemiBold, 20.0, &label, r.cx(), centred(r.cy(), 20.0), if on { ON_ORANGE } else { INK.with_alpha(0.7) }, Align::Center, 0.0);
+            x -= 10.0;
+        }
+        draw_glyph(ui, scene, Glyph::Chip("R2"), x - 52.0, SHELF_HEAD_Y - 10.0, 26.0);
+    }
+
     fn draw_shelf(&mut self, ui: &mut Ui, scene: &mut Scene, tab: Tab, library: &Library) {
+        self.draw_categories(ui, scene, tab, library);
         let head = scene.text(ui, Face::SemiBold, 30.0, tab.name(), MARGIN, SHELF_HEAD_Y, INK, Align::Left, 0.0);
         let count = if self.search.is_empty() { self.visible.len().to_string() } else { format!("{} matching \u{201c}{}\u{201d}", self.visible.len(), self.search) };
         scene.text(ui, Face::Regular, 18.0, &count, MARGIN + head + 12.0, SHELF_HEAD_Y, BLUE_2, Align::Left, 0.0);
@@ -1048,6 +1642,15 @@ impl Menu {
             if let Some(i) = &game.info {
                 sub = format!("{sub}  \u{b7}  SWF {}", i.version);
             }
+            if game.kind == Kind::Shockwave {
+                sub = format!("{sub}  \u{b7}  Shockwave");
+            }
+            if game.kind == Kind::Web {
+                sub = match &game.director {
+                    Some(site) => format!("Web  \u{b7}  {site}"),
+                    None => "Web".to_string(),
+                };
+            }
             if rec.play_secs > 0 {
                 sub = format!("{sub}  \u{b7}  {}", duration_text(rec.play_secs));
             }
@@ -1065,8 +1668,32 @@ impl Menu {
     fn draw_empty(&mut self, ui: &mut Ui, scene: &mut Scene, tab: Tab) {
         scene.gradient_h(Rect::new(0.0, 150.0, 1400.0, 700.0), 0.0, NIGHT.with_alpha(0.86), NIGHT.with_alpha(0.0));
         ribbon_fold(scene, Rect::new(MARGIN + 2.0, STAGE_KICKER_Y - 12.0, 28.0, 6.0), ORANGE, 1.0);
+        let cat = self.category;
+        let in_cat = if cat == Category::All { String::new() } else { format!("{} ", cat.name()) };
         let (kicker, title, lines): (&str, &str, Vec<String>) = if !self.search.is_empty() {
-            ("NO MATCHES", "Nothing found", vec![format!("No game is called \u{201c}{}\u{201d}.", self.search), "Circle clears the search.".to_string()])
+            let first = if cat == Category::Animations {
+                format!("No animation is called \u{201c}{}\u{201d}.", self.search)
+            } else {
+                format!("No {in_cat}game is called \u{201c}{}\u{201d}.", self.search)
+            };
+            let mut lines = vec![first, "Circle clears the search.".to_string()];
+            if cat != Category::All {
+                lines.push("R2 changes the category.".to_string());
+            }
+            ("NO MATCHES", "Nothing found", lines)
+        } else if cat != Category::All && !self.games.is_empty() {
+            let shelf = match tab {
+                Tab::Favorites => "among your favorites",
+                Tab::Recent => "among the games played lately",
+                _ => "in your games",
+            };
+            let mut lines = vec![if cat == Category::Animations { format!("No animations {shelf}.") } else { format!("No {in_cat}games {shelf}.") }];
+            if cat == Category::Animations {
+                lines.push("Flashpoint's animations are sorted here when Flash Browser gets them; your own go in a folder".to_string());
+                lines.push(format!("named Animations in {}, each movie (or folder) in it one animation.", self.games_dir));
+            }
+            lines.push("R2 changes the category.".to_string());
+            ("NOTHING IN THIS CATEGORY", cat.name(), lines)
         } else {
             match tab {
                 Tab::Favorites => ("NO FAVORITES YET", "Favorites", vec!["Square on a game in Games makes it a favorite.".to_string()]),
@@ -1075,8 +1702,9 @@ impl Menu {
                     "NOTHING TO PLAY YET",
                     "No games",
                     vec![
-                        format!("Put .swf files in {} (FTP) and open Ruffle5 again,", self.games_dir),
+                        format!("Put .swf, .dcr or game folders in {} (FTP) and open Ruffle5 again,", self.games_dir),
                         "or in a ruffle5 folder on a USB drive. A game can sit in its own folder, with a cover.png.".to_string(),
+                        "A web game is a .url file with its address (it plays in the web engine, BrowserPS5 RN).".to_string(),
                     ],
                 ),
             }
@@ -1224,8 +1852,12 @@ impl Menu {
                     hints.push((Glyph::Cross, "Play"));
                     hints.push((Glyph::Triangle, "Controls"));
                     hints.push((Glyph::Square, "Favorite"));
+                    hints.push((Glyph::Chip("OPTIONS"), "Delete"));
                 }
                 hints.push((Glyph::Chip("L2"), "Search"));
+                if !self.games.is_empty() {
+                    hints.push((Glyph::Chip("R2"), "Category"));
+                }
             }
             Tab::Settings => {
                 if self.settings_page.in_rows {
@@ -1236,12 +1868,188 @@ impl Menu {
                 }
             }
             Tab::Badges => hints.push((Glyph::DPad(4), "Browse")),
+            Tab::Online => hints.extend(self.online.hints()),
         }
         hints.push((Glyph::Chip("L1"), ""));
         hints.push((Glyph::Chip("R1"), "Sections"));
-        if !(tab == Tab::Settings && self.settings_page.in_rows) {
+        if tab == Tab::Online && self.online.busy() {
+            hints.push((Glyph::Circle, "Cancel"));
+        } else if !(tab == Tab::Settings && self.settings_page.in_rows) {
             hints.push((Glyph::Circle, if self.search.is_empty() { "Close (hold)" } else { "Clear search" }));
         }
         draw_hints(ui, scene, &hints, RIGHT, HINTS_Y);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn games_are_sorted_into_flash_shockwave_and_shockwave_3d() {
+        let root = std::env::temp_dir().join(format!("ruffle5-menu-cats-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let games = root.join("games");
+        let mk = |rel: &str, body: &[u8]| {
+            let p = games.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        mk("bounce.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        mk("trick.dcr", &crate::dir3d::sample::movie(false));
+        mk("race.dcr", &crate::dir3d::sample::movie(true));
+        // Paul Blart's layout: the folder starts a loader; its 3D movie is beside it
+        mk("Paul Blart Mall Cop/gameloader.dcr", &crate::dir3d::sample::movie(false));
+        mk("Paul Blart Mall Cop/paul_blart.dcr", &crate::dir3d::sample::movie(true));
+        // animations: the Animations folder's movies and folders, and what Flashpoint called one
+        mk("animations/Cartoon.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        mk("animations/Toon Folder/toon.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        mk("Old One/online.txt", b"site = flashpointarchive.org\nid = bbbb-2\ntitle = Old One\nmovie = old one.swf\nkind = Animation\n");
+        mk("Old One/old one.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        // 1.000.039: web games: a link among the games, and one in a folder of its own, named by its title
+        mk("crayon arcade.url", b"https://app.usecrayon.ai\n");
+        mk("Goku/goku.url", b"url = https://app.usecrayon.ai/play/76dbd04f-0684-4486-8cc4-eae0585295e8\ntitle = Goku: Four-Star Road\n");
+        mk("Goku/cover.png", b"not a picture");
+        let p = |s: &str| {
+            let d = root.join(s);
+            std::fs::create_dir_all(&d).unwrap();
+            d.to_string_lossy().into_owned()
+        };
+        let paths = Paths::new(&p("data"), &p("games"), &p("maps"));
+        let menu = Menu::new(&paths);
+        let library = Library::load(&root.join("data/library.txt").to_string_lossy(), &root.join("data/session.txt").to_string_lossy());
+        let names = |c: Category| -> Vec<String> { menu.shelf_games(Tab::Games, &library, c).into_iter().map(|i| menu.games[i].name.clone()).collect() };
+        assert_eq!(names(Category::All).len(), 9, "{:?}", menu.report);
+        assert_eq!(names(Category::Flash), ["Bounce"]);
+        assert_eq!(names(Category::Shockwave), ["Trick"]);
+        assert_eq!(names(Category::Shockwave3d), ["Paul Blart Mall Cop", "Race"]);
+        assert_eq!(names(Category::Animations), ["Cartoon", "Old One", "Toon Folder"]);
+        assert_eq!(names(Category::Web), ["Crayon Arcade", "Goku: Four-Star Road"]);
+        assert!(menu.report.iter().any(|l| l.contains("4 Flash, 3 Shockwave, 2 of them Shockwave 3D; 3 animation(s); 2 web link(s)")), "{:?}", menu.report);
+        let goku = menu.games.iter().find(|g| g.name == "Goku: Four-Star Road").unwrap();
+        assert_eq!((goku.kind, goku.key.as_str(), goku.director.as_deref(), goku.own_picture), (Kind::Web, "web-Goku", Some("app.usecrayon.ai"), true));
+        assert!(goku.folder.as_deref().is_some_and(|f| f.ends_with("/Goku")) && goku.path.ends_with("/Goku/goku.url"), "{:?} {}", goku.folder, goku.path);
+        let arcade = menu.games.iter().find(|g| g.name == "Crayon Arcade").unwrap();
+        assert_eq!((arcade.kind, arcade.key.as_str(), arcade.folder.as_deref()), (Kind::Web, "web-crayon_arcade", None));
+        // R2 goes round them
+        let mut c = Category::All;
+        let seen: Vec<&str> = (0..7).map(|_| { let n = c.name(); c = c.next(); n }).collect();
+        assert_eq!(seen, ["All", "Flash", "Shockwave", "Shockwave 3D", "Web", "Animations", "All"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn director_folders_are_found_one_level_down_and_skips_are_logged() {
+        let root = std::env::temp_dir().join(format!("ruffle5-menu-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let games = root.join("games");
+        let mk = |rel: &str, body: &[u8]| {
+            let p = games.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        // unzipped into a folder of the same name: the game is one level down
+        mk("ttbattleblitz/ttbattleblitz/gamewrapper.dir", b"XFIR\0\0\0\039VM");
+        mk("ttbattleblitz/ttbattleblitz/game.dcr", b"XFIR\0\0\0\0MDGF");
+        mk("ttbattleblitz/ttbattleblitz/Projector.ini", b"[Movies]\r\nMovie01=gamewrapper.dir\r\n");
+        // the usual layout
+        mk("flat/game.dcr", b"XFIR\0\0\0\0MDGF");
+        // nothing playable
+        mk("notes/readme.txt", b"hi");
+        // 1.000.032: a Director game with a Flash file of its own (Paul Blart: Mall Cop's layout)
+        mk("Paul Blart Mall Cop/advert_loader.swf", b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00");
+        mk("Paul Blart Mall Cop/gameloader.dcr", b"XFIR\0\0\0\0MDGF");
+        mk("Paul Blart Mall Cop/paul_blart.dcr", b"XFIR\0\0\0\0MDGF");
+        mk("Paul Blart Mall Cop/mallcop.exe", b"MZ");
+        let p = |s: &str| {
+            let d = root.join(s);
+            std::fs::create_dir_all(&d).unwrap();
+            d.to_string_lossy().into_owned()
+        };
+        let paths = Paths::new(&p("data"), &p("games"), &p("maps"));
+        let menu = Menu::new(&paths);
+        let names: Vec<&str> = menu.games.iter().map(|g| g.name.as_str()).collect();
+        assert_eq!(names, ["Flat", "Paul Blart Mall Cop", "Ttbattleblitz"], "{:?}", menu.report);
+        let pb = menu.games.iter().find(|g| g.name == "Paul Blart Mall Cop").unwrap();
+        assert!(pb.path.ends_with("Paul Blart Mall Cop/gameloader.dcr"), "the Director movie, not the advert loader: {}", pb.path);
+        assert!(menu.report.iter().any(|l| l.contains("gameloader.dcr chosen over advert_loader.swf")), "{:?}", menu.report);
+        let tt = menu.games.iter().find(|g| g.name == "Ttbattleblitz").unwrap();
+        assert!(tt.path.ends_with("ttbattleblitz/ttbattleblitz/gamewrapper.dir"), "{}", tt.path);
+        assert_eq!(crate::controls::movie_stem(&tt.controls_path), "ttbattleblitz");
+        assert!(menu.report.iter().any(|l| l.contains("one folder down")), "{:?}", menu.report);
+        assert!(menu.report.iter().any(|l| l.contains("notes/ not listed") && l.contains("readme.txt")), "{:?}", menu.report);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_takes_the_game_and_leaves_the_rest() {
+        let root = std::env::temp_dir().join(format!("ruffle5-menu-delete-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let games = root.join("games");
+        let mk = |rel: &str, body: &[u8]| {
+            let p = games.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, body).unwrap();
+        };
+        let swf = b"FWS\x08\x15\0\0\0\x30\0\x01\x00\x0c\x01\x00";
+        mk("Loose.swf", swf);
+        mk("Loose.png", b"png");
+        mk("Other.swf", swf);
+        mk("Fetched/Fetched Game.swf", swf);
+        mk("Fetched/online.txt", b"site = archive.org\nid = fetched\ntitle = Fetched Game\nmovie = Fetched Game.swf\n");
+        mk("Unzipped/Unzipped/game.dcr", b"XFIR\0\0\0\0MDGF");
+        let p = |s: &str| {
+            let d = root.join(s);
+            std::fs::create_dir_all(&d).unwrap();
+            d.to_string_lossy().into_owned()
+        };
+        let paths = Paths::new(&p("data"), &p("games"), &p("maps"));
+        let saves = paths.saves("Fetched_Game");
+        std::fs::create_dir_all(&saves).unwrap();
+        let mut menu = Menu::new(&paths);
+        let find = |m: &Menu, name: &str| m.games.iter().position(|g| g.name == name).unwrap_or_else(|| panic!("{name} not in {:?}", m.games.iter().map(|g| &g.name).collect::<Vec<_>>()));
+
+        let f = find(&menu, "Fetched Game");
+        assert!(menu.games[f].online);
+        assert_eq!(menu.games[f].folder.as_deref(), Some(games.join("Fetched").to_str().unwrap()));
+        menu.delete_game(f).unwrap();
+        assert!(!games.join("Fetched").exists());
+        assert!(std::path::Path::new(&saves).is_dir(), "its saves stay");
+
+        menu.scan(&paths);
+        let u = find(&menu, "Unzipped");
+        assert!(!menu.games[u].online);
+        // the folder in the games folder, not the one inside it
+        assert_eq!(menu.games[u].folder.as_deref(), Some(games.join("Unzipped").to_str().unwrap()));
+        menu.delete_game(u).unwrap();
+        assert!(!games.join("Unzipped").exists());
+
+        menu.scan(&paths);
+        let l = find(&menu, "Loose");
+        assert_eq!(menu.games[l].folder, None);
+        let (gone, trashed) = menu.delete_game(l).unwrap();
+        assert!(gone.contains("Loose.swf") && gone.contains("Loose.png") && !trashed, "{gone}");
+        assert!(games.join("Other.swf").is_file() && games.is_dir());
+
+        menu.scan(&paths);
+        assert_eq!(menu.games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Other"]);
+        // what waits in the trash folder (a removal the console refused) is not listed
+        std::fs::create_dir_all(games.join(crate::fsutil::TRASH).join("Fetched")).unwrap();
+        std::fs::write(games.join(crate::fsutil::TRASH).join("Fetched/game.swf"), b"FWS").unwrap();
+        menu.scan(&paths);
+        assert_eq!(menu.games.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), ["Other"]);
+        assert!(!menu.report.iter().any(|l| l.contains(crate::fsutil::TRASH)), "{:?}", menu.report);
+        let _ = std::fs::remove_dir_all(games.join(crate::fsutil::TRASH));
+        // never the games folder itself
+        menu.games[0].folder = Some(games.to_string_lossy().into_owned());
+        assert!(menu.delete_game(0).is_err());
+        assert!(games.join("Other.swf").is_file());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn paths_are_shown_short() {
+        assert_eq!(short_path("/data/homebrew/PPSA99620/games/Ab/c.swf", "/data/homebrew/PPSA99620/games"), "games/Ab/c.swf");
+        assert_eq!(short_path("/mnt/usb0/ruffle5/x.dcr", "/data/g"), "USB: ruffle5/x.dcr");
     }
 }

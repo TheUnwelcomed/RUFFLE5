@@ -20,8 +20,9 @@ pub const LOAD_BEHAVIORS: [&str; 3] = ["Streaming", "Delayed", "Blocking"];
 pub const MAX_EXECUTION: [u32; 6] = [5, 10, 15, 20, 30, 60];
 pub const MOUSE_SPEEDS: [&str; 5] = ["Slowest", "Slow", "Normal", "Fast", "Fastest"];
 /// Sites a sitelocked game may insist on, and where its file seems to come from there (the game's
-/// own file name is appended).
-pub const SPOOF_SITES: [(&str, &str); 7] = [
+/// own file name is appended). 1.000.035: Shockwave.com, and Automatic (src/pretend.rs: the site
+/// the game's own file names) — added at the end, so a saved choice keeps its number.
+pub const SPOOF_SITES: [(&str, &str); 9] = [
     ("Off", ""),
     ("Newgrounds", "https://uploads.ungrounded.net/alternate/1/"),
     ("Kongregate", "https://chat.kongregate.com/gamez/0001/0001/live/"),
@@ -29,7 +30,27 @@ pub const SPOOF_SITES: [(&str, &str); 7] = [
     ("Miniclip", "https://www.miniclip.com/games/en/"),
     ("Addicting Games", "https://www.addictinggames.com/games/"),
     ("Y8", "https://www.y8.com/games/"),
+    ("Shockwave.com", "http://www.shockwave.com/content/"),
+    ("Automatic", ""),
 ];
+
+/// `spoof_site` for Automatic (src/pretend.rs).
+pub const SPOOF_AUTOMATIC: u8 = 8;
+
+/// 1.000.035: the address a game at `game_path` seems to come from on the site `site` (an index of
+/// SPOOF_SITES that has an address): the site's folder and the game's file name. A Director movie
+/// gets the http:// form: Shockwave movies were served over http, and their Lingo tests for it
+/// (Miniclip's game loader builds its addresses from the domain when `the moviePath contains
+/// "http:"`).
+pub fn site_address(site: usize, game_path: &str, director: bool) -> Option<String> {
+    let &(_, base) = SPOOF_SITES.get(site)?;
+    if base.is_empty() {
+        return None;
+    }
+    let file = game_path.rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or(if director { "movie.dcr" } else { "game.swf" });
+    let base = if director { base.replacen("https://", "http://", 1) } else { base.to_string() };
+    Some(format!("{base}{file}"))
+}
 
 #[derive(Clone, PartialEq, Debug)]
 pub struct Settings {
@@ -58,6 +79,9 @@ pub struct Settings {
     pub fps_counter: bool,
     pub auto_covers: bool,
     pub badges: bool,
+    /// 1.000.028: a game fetched from the Online tab stays in the games folder after it is played
+    /// (Off: it is deleted when the player leaves it; its saves stay).
+    pub keep_online: bool,
 }
 
 impl Default for Settings {
@@ -86,6 +110,7 @@ impl Default for Settings {
             fps_counter: false,
             auto_covers: true,
             badges: true,
+            keep_online: true,
         }
     }
 }
@@ -107,6 +132,9 @@ pub enum Row {
     DummyExternalInterface,
     SpoofSite,
     AllControls,
+    KeyboardLayout,
+    /// 1.000.033: the menu's search keyboard, settings of its own.
+    SearchKeyboard,
     AutoKeyboard,
     MouseSpeed,
     Volume,
@@ -118,6 +146,7 @@ pub enum Row {
     Badges,
     Rescan,
     ClearRecent,
+    KeepOnline,
     Version,
     CreatedBy,
     Credits,
@@ -127,9 +156,9 @@ pub enum Row {
 pub const CATEGORIES: [(&str, &[Row]); 6] = [
     ("Display", &[Row::Resolution, Row::Quality, Row::ScaleMode, Row::Letterbox, Row::Align, Row::ForceScale, Row::ForceAlign]),
     ("Player", &[Row::FrameRate, Row::PlayerVersion, Row::Runtime, Row::LoadBehavior, Row::MaxExecution, Row::DummyExternalInterface, Row::SpoofSite]),
-    ("Controls & Sound", &[Row::AllControls, Row::AutoKeyboard, Row::MouseSpeed, Row::Volume, Row::UiSounds]),
+    ("Controls & Sound", &[Row::AllControls, Row::KeyboardLayout, Row::SearchKeyboard, Row::AutoKeyboard, Row::MouseSpeed, Row::Volume, Row::UiSounds]),
     ("App", &[Row::AnimatedBackground, Row::Screensaver, Row::FpsCounter, Row::AutoCovers, Row::Badges]),
-    ("Library", &[Row::Rescan, Row::ClearRecent]),
+    ("Library", &[Row::Rescan, Row::ClearRecent, Row::KeepOnline]),
     ("About", &[Row::Version, Row::CreatedBy, Row::Credits]),
 ];
 
@@ -140,7 +169,7 @@ pub fn category_help(name: &str) -> &'static str {
         "Player" => "How Ruffle runs games: speed, Flash version, and helpers for games that will not start.",
         "Controls & Sound" => "The controller, a USB mouse and keyboard, the on-screen keyboard, and the volume.",
         "App" => "Ruffle5 itself: the animated background, the screensaver, covers, badges and the FPS counter.",
-        "Library" => "Your games list: look again for new games, or forget what you played recently.",
+        "Library" => "Your games list: look again for new games, forget what you played recently, and keep or drop games from Flash Browser.",
         _ => "Ruffle5 plays Flash games on the PS5 with Ruffle, the open-source Flash Player emulator.",
     }
 }
@@ -149,6 +178,10 @@ pub fn category_help(name: &str) -> &'static str {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Act {
     EditAllControls,
+    /// 1.000.031: the on-screen keyboard's settings for all games.
+    EditKeyboard,
+    /// 1.000.033: the menu's search keyboard's.
+    EditSearchKeyboard,
     Rescan,
     ClearRecent,
 }
@@ -157,6 +190,8 @@ impl Row {
     pub fn action(self) -> Option<Act> {
         match self {
             Row::AllControls => Some(Act::EditAllControls),
+            Row::KeyboardLayout => Some(Act::EditKeyboard),
+            Row::SearchKeyboard => Some(Act::EditSearchKeyboard),
             Row::Rescan => Some(Act::Rescan),
             Row::ClearRecent => Some(Act::ClearRecent),
             _ => None,
@@ -185,6 +220,8 @@ impl Row {
             Row::DummyExternalInterface => "Dummy External Interface",
             Row::SpoofSite => "Pretend to be on",
             Row::AllControls => "Controls for all games",
+            Row::KeyboardLayout => "On-screen keyboard",
+            Row::SearchKeyboard => "Search keyboard",
             Row::AutoKeyboard => "Keyboard for text boxes",
             Row::MouseSpeed => "USB mouse speed",
             Row::Volume => "Game volume",
@@ -196,6 +233,7 @@ impl Row {
             Row::Badges => "Badges",
             Row::Rescan => "Rescan games",
             Row::ClearRecent => "Clear recently played",
+            Row::KeepOnline => "Keep online games",
             Row::Version => "Version",
             Row::CreatedBy => "Created by",
             Row::Credits => "Built with",
@@ -228,8 +266,16 @@ impl Row {
             Row::LoadBehavior => "Streaming: the game starts while it loads. Delayed: once loaded. Blocking: loads everything before the first frame.",
             Row::MaxExecution => "How long a game's script may run before it is stopped as stuck.",
             Row::DummyExternalInterface => "Tells games the web page they expect is there, answering its calls with nothing. Some games wait for it and will not start without it.",
-            Row::SpoofSite => "Makes a game believe it runs on this site. Many games only start on the site they were made for.",
+            Row::SpoofSite => {
+                if s.spoof_site == SPOOF_AUTOMATIC {
+                    "Automatic: each game is told it runs on the site its own file names (Newgrounds, Kongregate, Armor Games, Miniclip, Addicting Games, Y8 or Shockwave.com), and on none when it names none. Flash and Shockwave games; a game from Flashpoint keeps its own address."
+                } else {
+                    "Makes a game believe it runs on this site. Many games only start on the site they were made for. Flash and Shockwave games; a game from Flashpoint keeps its own address. Automatic: the site each game names."
+                }
+            }
             Row::AllControls => "What each button does in every game. A game's own mapping (Triangle on it in Games) starts from these. Saved in Custom Mappings.",
+            Row::KeyboardLayout => "Its size, where it opens, and whether the game moves out of its way, for every game; ready-made settings for kinds of game. A game's own (quick menu: Keyboard for this game) start from these. Saved in Custom Mappings.",
+            Row::SearchKeyboard => "The keyboard L2 opens to search Games and Flash Browser: its size, where it opens and how solid it is. It starts as the on-screen keyboard for all games; what you change here is its own. Saved in Custom Mappings.",
             Row::AutoKeyboard => "Opens the on-screen keyboard by itself when a game's text box wants typing (a name, a code).",
             Row::MouseSpeed => "How fast a USB mouse moves the pointer in games.",
             Row::Volume => "Volume of every game's sound and music.",
@@ -241,8 +287,15 @@ impl Row {
             Row::Badges => "Little goals to unlock while you play. Off hides the Badges section and the popups (progress is kept).",
             Row::Rescan => "Looks again for games in the games folder and on USB drives.",
             Row::ClearRecent => "Empties Recent. Saves, play times and favorites are kept.",
+            Row::KeepOnline => {
+                if s.keep_online {
+                    "On: a game you fetch from Flash Browser stays in your games folder after you play it. Delete one yourself with OPTIONS on its tile."
+                } else {
+                    "Off: a game you fetch from Flash Browser is deleted when you leave it and come back to the menu, so it is played and gone. Its saves are kept. Games already in your library stay."
+                }
+            }
             Row::Version | Row::CreatedBy => "",
-            Row::Credits => "Ruffle (ruffle.rs) · PS5_Vulkan by Mihawk-99 · ideas from Ruffle-Flash-PS5 by ZiZc3 · menu after ProsperoStore · Inter and Montserrat fonts.",
+            Row::Credits => "Ruffle (ruffle.rs) · DirPlayer by Igor Lira for Shockwave · PS5_Vulkan by Mihawk-99 · ideas from Ruffle-Flash-PS5 by ZiZc3 · menu after ProsperoStore · Inter, Montserrat and Liberation fonts.",
         };
         text.to_string()
     }
@@ -271,6 +324,8 @@ impl Row {
             Row::DummyExternalInterface => on(s.dummy_external_interface),
             Row::SpoofSite => SPOOF_SITES[s.spoof_site as usize].0.to_string(),
             Row::AllControls => "Edit".to_string(),
+            Row::KeyboardLayout => "Edit".to_string(),
+            Row::SearchKeyboard => "Edit".to_string(),
             Row::AutoKeyboard => on(s.auto_keyboard),
             Row::MouseSpeed => MOUSE_SPEEDS[s.mouse_speed as usize].to_string(),
             Row::Volume => format!("{}%", s.volume as u32 * 10),
@@ -282,6 +337,7 @@ impl Row {
             Row::Badges => on(s.badges),
             Row::Rescan => "Look again".to_string(),
             Row::ClearRecent => "Clear".to_string(),
+            Row::KeepOnline => on(s.keep_online),
             Row::Version => crate::APP_VERSION.to_string(),
             Row::CreatedBy => crate::AUTHOR.to_string(),
             Row::Credits => "Ruffle".to_string(),
@@ -326,6 +382,7 @@ impl Settings {
                 "fps_counter" => s.fps_counter = b,
                 "auto_covers" => s.auto_covers = b,
                 "badges" => s.badges = b,
+                "keep_online" => s.keep_online = b,
                 _ => {}
             }
         }
@@ -333,7 +390,7 @@ impl Settings {
     }
 
     pub fn to_text(&self) -> String {
-        let fields: [(&str, u8); 23] = [
+        let fields: [(&str, u8); 24] = [
             ("uhd", self.uhd as u8),
             ("quality", self.quality),
             ("scale_mode", self.scale_mode),
@@ -357,6 +414,7 @@ impl Settings {
             ("fps_counter", self.fps_counter as u8),
             ("auto_covers", self.auto_covers as u8),
             ("badges", self.badges as u8),
+            ("keep_online", self.keep_online as u8),
         ];
         let mut body = String::from("# Ruffle5 settings (Settings in the menu writes this file)\n");
         for (k, v) in fields {
@@ -402,19 +460,16 @@ impl Settings {
             Row::FpsCounter => flip(&mut self.fps_counter, dir),
             Row::AutoCovers => flip(&mut self.auto_covers, dir),
             Row::Badges => flip(&mut self.badges, dir),
+            Row::KeepOnline => flip(&mut self.keep_online, dir),
             _ => return false,
         }
         *self != before
     }
 
-    /// The URL a game should believe it was loaded from, when pretending.
+    /// The URL a Flash game should believe it was loaded from, when pretending to be on a chosen
+    /// site (Automatic: src/pretend.rs reads the game first).
     pub fn spoofed_url(&self, game_path: &str) -> Option<String> {
-        let (_, base) = SPOOF_SITES[self.spoof_site as usize];
-        if base.is_empty() {
-            return None;
-        }
-        let file = game_path.rsplit('/').next().filter(|f| !f.is_empty()).unwrap_or("game.swf");
-        Some(format!("{base}{file}"))
+        site_address(self.spoof_site as usize, game_path, false)
     }
 
     /// Game pixels per USB mouse count.
@@ -435,6 +490,7 @@ mod tests {
         s.spoof_site = 3;
         s.volume = 7;
         s.animated_background = false;
+        s.keep_online = false;
         let dir = std::env::temp_dir().join(format!("ruffle5-settings-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("settings.txt");
@@ -442,7 +498,12 @@ mod tests {
         assert_eq!(Settings::load(path.to_str().unwrap()), s);
         std::fs::write(&path, "quality=99\nvolume=50\nspoof_site=200\nbogus\nuhd=1\n").unwrap();
         let t = Settings::load(path.to_str().unwrap());
-        assert_eq!((t.quality, t.volume, t.spoof_site, t.uhd), (7, 10, 6, true));
+        assert_eq!((t.quality, t.volume, t.spoof_site, t.uhd), (7, 10, SPOOF_AUTOMATIC, true));
+        // 1.000.035: the sites added at the end, so a choice saved before keeps its site
+        std::fs::write(&path, "spoof_site=6\n").unwrap();
+        assert_eq!(SPOOF_SITES[Settings::load(path.to_str().unwrap()).spoof_site as usize].0, "Y8");
+        // a settings file from before 1.000.028 keeps online games
+        assert!(t.keep_online);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -458,6 +519,13 @@ mod tests {
         assert_eq!(s.spoofed_url("/data/games/x.swf"), None);
         s.spoof_site = 1;
         assert_eq!(s.spoofed_url("/data/games/x.swf").unwrap(), "https://uploads.ungrounded.net/alternate/1/x.swf");
+        // a Director movie gets the http:// form; Automatic has no address of its own
+        assert_eq!(site_address(4, "/data/games/Golf/gameloader.dcr", true).unwrap(), "http://www.miniclip.com/games/en/gameloader.dcr");
+        assert_eq!(site_address(7, "/data/games/pb.dcr", false).unwrap(), "http://www.shockwave.com/content/pb.dcr");
+        s.spoof_site = SPOOF_AUTOMATIC;
+        assert_eq!(SPOOF_SITES[SPOOF_AUTOMATIC as usize].0, "Automatic");
+        assert_eq!(s.spoofed_url("/data/games/x.swf"), None);
+        assert!(!s.step(Row::SpoofSite, 1), "Automatic is the last");
     }
 
     #[test]

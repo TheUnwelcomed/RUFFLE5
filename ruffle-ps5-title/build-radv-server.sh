@@ -1,5 +1,9 @@
 #!/usr/bin/env bash
-# build-radv-server.sh (v14) — build the static RADV archive on the Bytesized server (no root).
+# build-radv-server.sh (v15) — build the static RADV archive on a shared build server (no root).
+# v15 (20 November 2026): a fresh clone of PS5_Vulkan and of PS5_PayloadSDK is put at the commit
+# that built the archive Ruffle5 ships with (tools/repo-audit.sh read them off the build server;
+# Mesa was already pinned, MESA_REV below). A clone that is already there is left as it is.
+#   PS5_VULKAN_REVISION=<commit or "head">   PS5_PAYLOADSDK_REVISION=<commit or "head">
 #
 # It does what SETUP-RADV.md describes by hand would: make a host clang available, install
 # meson+ninja for your user, clone Mihawk's three public repos as siblings, and run THEIR OWN
@@ -151,6 +155,17 @@ for repo in PS5_Vulkan PS5_Mesa PS5_PayloadSDK; do
         # --filter=blob:none: full commit/tree history, blobs on demand, so the Mesa fork is fast.
         git clone --no-tags --filter=blob:none "https://github.com/mihawk-99/$repo.git" "$BASE/$repo" \
             || die "git clone $repo failed (network/allowlist?). Clone it by hand into $BASE and re-run."
+        # v15: the commit that built the archive Ruffle5 ships with (Mesa's is MESA_REV, exported below)
+        case "$repo" in
+            PS5_Vulkan)     pin="${PS5_VULKAN_REVISION:-f410e67a0241b3e8edcdbcd2a9b285dfc4a412ed}" ;;
+            PS5_PayloadSDK) pin="${PS5_PAYLOADSDK_REVISION:-b5efad528e0ac1b8289f39d72a0e890ff68ff0a6}" ;;
+            *)              pin=head ;;
+        esac
+        if [[ "$pin" != head ]]; then
+            git -C "$BASE/$repo" -c advice.detachedHead=false checkout -q "$pin" \
+                || die "$repo has no commit $pin (was it rewritten?). PS5_VULKAN_REVISION=head / PS5_PAYLOADSDK_REVISION=head builds from its newest commit instead."
+            echo "  $repo at ${pin:0:12} (the commit that built Ruffle5's RADV archive)"
+        fi
     fi
 done
 

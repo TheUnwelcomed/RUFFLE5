@@ -16,7 +16,7 @@ crate-type = ["staticlib", "rlib"]
 default = []
 # Phase 3b: Ruffle itself. The default build (3a) is only the GPU seam: wgpu on the static RADV,
 # clearing the display — nothing of Ruffle is compiled, so nothing of Ruffle can block it.
-ruffle = ["dep:ruffle_core", "dep:ruffle_render", "dep:ruffle_render_wgpu", "dep:ruffle_video_software", "dep:url"]
+ruffle = ["dep:ruffle_core", "dep:ruffle_render", "dep:ruffle_render_wgpu", "dep:ruffle_video_software", "dep:url", "dep:vm-rust", "dep:r5net", "dep:image", "dep:async-channel", "dep:encoding_rs"]
 
 [dependencies]
 # Pinned to a Ruffle revision whose render/wgpu uses wgpu 30 (clone HEAD 2026-10-19).
@@ -39,6 +39,20 @@ ruffle_video_software = { git = "https://github.com/ruffle-rs/ruffle", rev = "be
 # Only for a type in Ruffle's UiBackend trait (`display_unsupported_video(url: Url)`); the same
 # url 2.x Ruffle already builds.
 url = { version = "2", optional = true }
+# Only for the channel types in Ruffle's NavigatorBackend trait (src/navigator.rs: a Flash game's
+# files by web address); the async-channel 2.x Ruffle already builds.
+async-channel = { version = "2", optional = true }
+# 1.000.038: the navigator's answers made here (the text encoding type of Ruffle's response trait)
+encoding_rs = { version = "0.8.35", optional = true }
+# Director / Shockwave games (src/shockwave.rs): DirPlayer's VM, fetched into vendor/dirplayer at the
+# commit tools/fetch-dirplayer.sh pins, with tools/dirplayer-native.patch (build-title.sh runs it).
+vm-rust = { path = "vendor/dirplayer/vm-rust", default-features = false, optional = true }
+# The Online tab (src/online.rs): HTTPS and the online sources, in net/ (its own crate, so that
+# `cargo run --example online-check` there tries them from a PC: tools/online-check.sh).
+r5net = { path = "net", optional = true }
+# The online sources' pictures (JPEG, GIF, PNG; WebP for Flash Museum). Ruffle already builds
+# `image` 0.25 with png/jpeg/gif; webp adds the pure-Rust image-webp.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"], optional = true }
 
 # Bring-your-own-Vulkan: the instance/surface/device are built on the statically linked RADV and
 # handed to wgpu through its `from_hal` seams. Versions must match what Ruffle's wgpu pins
@@ -72,6 +86,17 @@ wgpu-core = { path = "vendor/wgpu/wgpu-core" }
 wgpu-hal = { path = "vendor/wgpu/wgpu-hal" }
 wgpu-types = { path = "vendor/wgpu/wgpu-types" }
 naga = { path = "vendor/wgpu/naga" }
+
+# 1.000.036: Ruffle with what a Director (Shockwave) movie asks of its Flash cast members — their
+# variables, functions and timelines — in core/src/dirplayer.rs (tools/ruffle-dirplayer.patch).
+# build-title.sh puts the revision pinned above in vendor/ruffle (tools/fetch-ruffle.sh: the crates
+# Ruffle5 builds, from cargo's own checkout of it or fetched) and patches it. The crates the title
+# names come from that tree, and with them the rest of Ruffle's, which they name by path.
+[patch."https://github.com/ruffle-rs/ruffle"]
+ruffle_core = { path = "vendor/ruffle/core" }
+ruffle_render = { path = "vendor/ruffle/render" }
+ruffle_render_wgpu = { path = "vendor/ruffle/render/wgpu" }
+ruffle_video_software = { path = "vendor/ruffle/video/software" }
 
 [profile.release]
 panic = "abort"

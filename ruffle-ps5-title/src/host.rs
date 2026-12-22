@@ -22,6 +22,17 @@ pub extern "C" fn ps5_local_hour() -> c_int {
 }
 
 #[no_mangle]
+pub extern "C" fn ps5_net_init() -> c_int {
+    0
+}
+
+/// 1.000.040: no system to end the test program: "not bound", so `leave()` comes straight back.
+#[no_mangle]
+pub extern "C" fn ps5_exit_to_home() -> c_int {
+    -1000
+}
+
+#[no_mangle]
 pub extern "C" fn ps5_vk_get_instance_proc_addr() -> *const c_void {
     std::ptr::null()
 }
@@ -65,6 +76,16 @@ pub unsafe extern "C" fn ps5_hid_load(_which: i32, detail: *mut i32) -> i32 {
 }
 
 #[no_mangle]
+pub extern "C" fn ps5_hid_sysmodule_rc(_which: i32) -> i32 {
+    1
+}
+
+#[no_mangle]
+pub extern "C" fn ps5_hid_source(_which: i32) -> i32 {
+    0
+}
+
+#[no_mangle]
 pub extern "C" fn ps5_hid_init(_which: i32) -> i32 {
     -1
 }
@@ -77,6 +98,16 @@ pub extern "C" fn ps5_hid_open(_which: i32, _user: i32, _index: i32) -> i32 {
 #[no_mangle]
 pub unsafe extern "C" fn ps5_hid_read(_which: i32, _handle: i32, _data: *mut u8, _count: i32) -> i32 {
     0
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn ps5_hid_read_state(_handle: i32, _data: *mut u8) -> i32 {
+    -1000
+}
+
+#[no_mangle]
+pub extern "C" fn ps5_hid_close(_which: i32, _handle: i32) -> i32 {
+    -1
 }
 
 #[no_mangle]

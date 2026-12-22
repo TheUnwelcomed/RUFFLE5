@@ -58,8 +58,27 @@ set -e
 sleep 1
 echo "==> probe exit code $rc; $(ls "$OUT"/*.png 2>/dev/null | wc -l) pictures; $(grep -c '^\[ERROR\]' "$OUT/errors.txt" || true) Lingo/player errors"
 [[ -f "$OUT/panic.txt" ]] && { echo "   panic:"; sed 's/^/     /' "$OUT/panic.txt"; }
-(cd "$HOME" && rm -f dcr-probe-out.zip && zip -qr dcr-probe-out.zip dcr-probe-out)
-echo "   -> $HOME/dcr-probe-out.zip ($(du -h "$HOME/dcr-probe-out.zip" | cut -f1))"
+# 1.000.041: what is sent says ~ for the home folder (its path holds the account's name), and the
+# archives are written without the owner's names and ids (zip -X; tar --owner=0 --group=0 below)
+python3 - "$OUT" "$HOME" "$(cd "$HOME" && pwd -P)" <<'PY' || true
+import os, sys
+out = sys.argv[1]
+homes = sorted({h.rstrip("/") for h in sys.argv[2:] if h.rstrip("/").count("/") >= 2}, key=len, reverse=True)
+for name in os.listdir(out):
+    path = os.path.join(out, name)
+    if not name.endswith(".txt") or not os.path.isfile(path):
+        continue
+    with open(path, encoding="utf-8", errors="surrogateescape") as f:
+        text = f.read()
+    new = text
+    for h in homes:
+        new = new.replace(h, "~")
+    if new != text:
+        with open(path, "w", encoding="utf-8", errors="surrogateescape") as f:
+            f.write(new)
+PY
+(cd "$HOME" && rm -f dcr-probe-out.zip && zip -qrX dcr-probe-out.zip dcr-probe-out)
+echo "   -> ~/dcr-probe-out.zip ($(du -h "$HOME/dcr-probe-out.zip" | cut -f1))"
 
 # --- 4. the crates, for building and testing the next steps here --------------------------------
 # The .crate files cargo already downloaded for the probe and for Ruffle5 (both Cargo.lock files),
@@ -106,9 +125,9 @@ open(os.path.join(v, "skipped.txt"), "w").write("\n".join(skipped) + "\n")
 open(os.path.join(v, "missing.txt"), "w").write("\n".join(missing) + "\n")
 print(f"   {len(want) - len(missing)} crates, {total / 1e6:.0f} MB; {len(missing)} not in the cache; {len(skipped)} Windows library crates left out")
 PY
-(cd "$HOME" && rm -f ruffle5-crates.tar ruffle5-crates.tar.part* && tar -cf ruffle5-crates.tar ruffle5-crates \
+(cd "$HOME" && rm -f ruffle5-crates.tar ruffle5-crates.tar.part* && tar --owner=0 --group=0 --numeric-owner -cf ruffle5-crates.tar ruffle5-crates \
     && split -b 20m -d ruffle5-crates.tar ruffle5-crates.tar.part && rm -f ruffle5-crates.tar)
 echo "   -> $(ls "$HOME"/ruffle5-crates.tar.part* | wc -l) parts of at most 20 MB:"
-ls -l "$HOME"/ruffle5-crates.tar.part* | awk '{printf "      %s  %s\n", $5, $9}'
+ls -l "$HOME"/ruffle5-crates.tar.part* | awk '{sub(".*/", "~/", $9); printf "      %s  %s\n", $5, $9}'
 echo
 echo "==> send me: ~/dcr-probe-out.zip and every ~/ruffle5-crates.tar.partNN file"
