@@ -1,19 +1,77 @@
-# ruffle-ps5 — Rust (and, in time, Ruffle) on a jailbroken PlayStation 5
+# Ruffle5 — Flash and Shockwave (Adobe Director) games on a jailbroken PS5
 
-An experiment in bringing [Ruffle](https://github.com/ruffle-rs/ruffle), the Flash Player emulator
-written in Rust, to the PS5 as a native homebrew title — the way [Jelly5](https://github.com/02dnot/jelly5)
-brought Jellyfin and [PS5_RetroArch](https://github.com/mihawk-99/PS5_RetroArch) brought RetroArch.
-The plan, the decisions and every measurement taken on the console are in
+**Ruffle5** is a native homebrew title for a jailbroken **PlayStation 5** that plays
+**Flash games** (`.swf`) and **Shockwave games**: Macromedia / Adobe Director movies (`.dcr`,
+`.dir`, `.dxr` with their `.cct` casts), **Shockwave 3D** included. It shows up as a tile in the
+Games row and is played with the DualSense, or a USB keyboard and mouse. Flash runs on
+[Ruffle](https://github.com/ruffle-rs/ruffle), the Flash Player emulator, on the console's own GPU.
+Shockwave runs on [DirPlayer](https://github.com/igorlira/dirplayer-rs), a Director player
+written in Rust, built into the title. Both are written in Rust and compiled for the PS5. It is a
+way to keep playing the web games of the 2000s on the console, such as Miniclip's and Cartoon
+Network's, and those kept by [Flashpoint](https://flashpointarchive.org).
+
+* **Download:** [Releases](https://github.com/TheUnwelcomed/RUFFLE5/releases). The newest build run
+  on the console is 1.000.038. It is installed in `/data/homebrew/` like other homebrew titles;
+  the steps are in [`RELEASE-NOTES.md`](RELEASE-NOTES.md).
+* **Newest source:** the Shockwave work, 1.000.021 to 1.000.042, is on the
+  [`shockwave`](https://github.com/TheUnwelcomed/RUFFLE5/tree/shockwave) branch. Where each piece
+  stands, and what is known from the console, from a build or only from a PC, is in its
+  [`STATUS.md`](https://github.com/TheUnwelcomed/RUFFLE5/blob/shockwave/STATUS.md).
+
+## Shockwave (Adobe Director) on PS5
+
+Director movies are a different format from Flash, with their own scripting language, Lingo.
+Ruffle5 plays them natively: no browser, no Shockwave plugin.
+
+**What it handles**
+
+* Shockwave movies (`.dcr`), and projector games: a game's whole folder with its `.dir`/`.dxr`
+  movie, `.cct` casts, `Xtras/`, `Projector.ini` or Windows projector (`.exe`), listed as one game;
+* the stage drawn and scaled to the TV; keys and the mouse delivered as a browser would deliver
+  them; sound mixed natively, MP3 and Shockwave Audio included;
+* **Shockwave 3D** (W3D), drawn by a software renderer on the console's CPU;
+* Havok physics (the Golf Ace engine), Flash cast members inside a Director movie (played by
+  Ruffle), Director's film loops, text and fonts;
+* per-game controller presets (`Custom Mappings/`), covers, the quick menu, like Flash games.
+
+**On a PS5** (reported from the console)
+
+* Teen Titans: Battle Blitz plays to its fighter-select screen. Two faults were seen on the
+  console and fixed after: a pink block (1.000.024) and a flickering hover (1.000.032).
+* Shockwave 3D games start and run, slowly: the 3D is drawn on the CPU, not the GPU.
+* Paul Blart: Mall Cop starts from its projector, but its first level does not load properly yet.
+
+**Checked on a PC only, with `dcr-probe`:** 3D Golf (holes 1 and 2), The Jetsons' Longshot Golf,
+3D Blast Billiards, 3D Pool, Battle Ready, Supersonic RC, Trick or Treat Beat!.
+
+**`dcr-probe`** plays a Director game in DirPlayer on a PC or a server, with no browser and no
+console. It saves the stage as a PNG every 2 seconds, with the log and timed input, so a game
+can be checked before a build reaches the console.
+
+## Flash on PS5
+
+Flash games (`.swf`, or a folder with its own files) play in Ruffle on the console's GPU (wgpu on
+a statically linked RADV Vulkan driver), at up to 4K. Ruffle5 has its own menu (Games,
+Favorites, Recent, Badges, Settings), a controls editor, an on-screen keyboard, saves, covers and
+Ruffle's player options. In the newer builds, a Flash Browser tab finds games in the Internet
+Archive and in Flashpoint.
+
+## How it was built
+
+This began as an experiment in bringing Ruffle to the PS5 as a native homebrew title, the way
+[Jelly5](https://github.com/02dnot/jelly5) brought Jellyfin and
+[PS5_RetroArch](https://github.com/mihawk-99/PS5_RetroArch) brought RetroArch. The plan, the
+decisions and every measurement taken on the console are in
 [`docs/ruffle-ps5-plan.md`](docs/ruffle-ps5-plan.md).
 
-## Status (2026-10-21)
+## Status (2026-12-21)
 
 | milestone | state |
 |---|---|
 | 1 — Rust's standard library on the console, as a Games-row title | **done, 10/10 checks on hardware** (threads, clocks, files, directories, 64 MB allocations, random, TCP in and out of the sandbox) |
 | 2 — Flash on the TV as a payload (SDL2 + Mesa/zink on RADV + Ruffle core) | set aside: RADV runs in a payload process, but every launcher that gives a payload the GPU's memory budget is refused by `libSceAgc` (`FS Table offset has shifted`) — see the plan, §5j–5l |
 | 3 — the standalone title: Ruffle's wgpu renderer on a **statically linked RADV** | **done — Ruffle plays Flash on the console** (2026-10-21): `ruffle-ps5-title/` builds a 43 MB Games-row title (Rust std + Ruffle + wgpu 30 + the RADV archive + the SDK fork's platform layer); wgpu comes up on RADV in 60–90 ms and presents at 1920x1080 through `VK_KHR_display` on VideoOut; the DualSense is the keyboard and mouse, sound goes through AudioOut |
-| 4 — the product, **Ruffle5** | in progress: its own menu in Ruffle's colours over the ruffle.rs logo animation (Games, Favorites, Recent, Badges, Settings; layout after ProsperoStore), 4K output, a controls editor writing `Custom Mappings/`, a quick menu, on-screen keyboard, USB keyboard/mouse, saves, covers, Ruffle's player options; a `[Game] ms per loop` log in Ruffle-Flash-PS5's format; next: the 1.000.020 build on hardware, measurements on real games |
+| 4 — the product, **Ruffle5** | released and in use: 1.000.038 is the newest build run on the console; Shockwave (Director) games since 1.000.021; Shockwave 3D, Havok and Flash inside Shockwave since. Newer work is on the `shockwave` branch |
 
 ## What is here
 
@@ -23,6 +81,7 @@ The plan, the decisions and every measurement taken on the console are in
 | `ps5-rust-title/` | packages the same Rust code as a PPSA title for `/data/homebrew` (ShadowMount+): a C shell, the PIE→module converter and FSELF signer from Jelly5's toolkit (`native-app/`, GPL-3.0, BlackBearReloaded), the title-mode shim (no raw syscalls), and the checks that catch what a sandboxed title cannot do. `build-title.sh` does it all. |
 | `ps5-gl-probe/` | milestone 2, step 1: a C payload that drives SDL2 → EGL → zink → RADV on the console and logs every step (`/data/ruffle/gl-probe.log`). Needs pacbrew ≥ v0.41.1 and its Mesa shared objects on the console. |
 | `ruffle-ps5-title/` | milestone 3: the Ruffle title. `build-radv-server.sh` builds PS5_Vulkan's RADV archive on a shared Ubuntu 22.04 host with no root (the host LLVM 18 from LLVM's own packages, every build job-capped); `build-title.sh` builds the title from the m1 target, ps5-rust-title's tail and PS5_Vulkan's `radv-link.sh`; `src/gpu.rs` brings wgpu up on the static RADV (`tools/wgpu-hal-ps5-surface.patch` lets wgpu 30 adopt the title's `VK_KHR_display` surface); `src/lib.rs` is phase 3a (clear the screen) and, behind `--ruffle`, 3b (play a SWF). |
+| `dcr-probe/` | plays a Director (Shockwave) game in DirPlayer on a PC or a server and keeps the stage as PNGs, the log and timed input: how Shockwave is checked before a build reaches the console. |
 | `docs/` | the plan and the findings, section by section, as they were made. |
 
 ## Building
